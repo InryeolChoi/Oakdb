@@ -272,12 +272,15 @@ fn only_codes_that_break_the_conversation_close_the_connection() {
         code::HANDSHAKE,
         code::TOO_MANY_CONNECTIONS,
         code::NOT_ALLOWED,
+        code::IDLE_IN_TRANSACTION,
+        code::IDLE,
         code::INTERNAL,
     ] {
         assert!(closes(c), "0x{c:02x}");
     }
     for c in [
         code::SYNTAX,
+        code::TRANSACTION_STATE,
         code::CONFLICT,
         code::STOPPED,
         code::NOT_UTF8,
@@ -302,8 +305,9 @@ fn both_kinds_of_conflict_carry_the_conflict_code() {
 
 /// Design 0027 E8, E13: what each known kind of error maps to. No known
 /// kind gets 0x1F, the code for "a statement error this build has no code
-/// for", except the transaction state errors, whose code 0x0B issue #37
-/// (design 0025 Q2) adds.
+/// for", except `NeedsSession`: a lone statement's session-only error,
+/// which the server never sends since it runs every connection as a
+/// session (issue #37, design 0025 Q2, keeps it a plain statement error).
 #[test]
 fn every_known_kind_has_its_own_code() {
     use oakdb_sql::{every_kind, TransactionError};
@@ -323,13 +327,11 @@ fn every_known_kind_has_its_own_code() {
             SqlError::Arithmetic(_) => code::ARITHMETIC,
             SqlError::NullKey { .. } => code::NULL_KEY,
             SqlError::Corrupt(_) => code::SQL_CORRUPT,
-            // Issue #37 gives these 0x0B; until it lands they are the one
-            // known kind left at 0x1F.
-            SqlError::Transaction(
-                TransactionError::AlreadyBegun
-                | TransactionError::NotBegun
-                | TransactionError::NeedsSession,
-            ) => code::OTHER_STATEMENT,
+            SqlError::Transaction(TransactionError::AlreadyBegun | TransactionError::NotBegun) => {
+                code::TRANSACTION_STATE
+            }
+            // The one known kind left at 0x1F.
+            SqlError::Transaction(TransactionError::NeedsSession) => code::OTHER_STATEMENT,
             SqlError::TransactionConflict(_) => code::CONFLICT,
             SqlError::Engine(engine) => match engine {
                 oakdb::Error::Conflict { .. } => code::CONFLICT,
@@ -344,7 +346,7 @@ fn every_known_kind_has_its_own_code() {
             other => panic!("every_kind holds a kind this test does not know: {other:?}"),
         };
         assert_eq!(c, expected, "{e:?}");
-        if !matches!(e, SqlError::Transaction(_)) {
+        if !matches!(e, SqlError::Transaction(TransactionError::NeedsSession)) {
             assert_ne!(c, code::OTHER_STATEMENT, "{e:?} falls to 0x1F");
         }
         // Statement errors are 0x01-0x1F, engine errors 0x20-0x3F, and
@@ -357,9 +359,13 @@ fn every_known_kind_has_its_own_code() {
             .or_insert_with(Vec::new)
             .push(format!("{e:?}"));
     }
-    // The new codes are their own, and 0x0B stays free for issue #37.
-    assert!(!seen.contains_key(&0x0b), "{seen:?}");
-    for c in [code::TYPE_MISMATCH, code::ARITHMETIC, code::NULL_KEY] {
+    // The new codes are their own.
+    for c in [
+        code::TYPE_MISMATCH,
+        code::TRANSACTION_STATE,
+        code::ARITHMETIC,
+        code::NULL_KEY,
+    ] {
         assert!(seen.contains_key(&c), "0x{c:02x}");
     }
 }
@@ -378,6 +384,7 @@ fn no_two_codes_share_a_number() {
         code::DUPLICATE_KEY,
         code::TYPE_MISMATCH,
         code::SQL_CORRUPT,
+        code::TRANSACTION_STATE,
         code::ARITHMETIC,
         code::NULL_KEY,
         code::OTHER_STATEMENT,
@@ -396,13 +403,30 @@ fn no_two_codes_share_a_number() {
         code::RESULT_TOO_LARGE,
         code::TOO_MANY_CONNECTIONS,
         code::NOT_ALLOWED,
+        code::IDLE_IN_TRANSACTION,
+        code::IDLE,
         code::INTERNAL,
     ];
     let distinct: std::collections::HashSet<u8> = codes.iter().copied().collect();
     assert_eq!(distinct.len(), codes.len());
-    // Numbers other open tickets hold: 0x0B, 0x47, 0x48 (issue #37) and
-    // 0x49 (ticket 26).
-    for held in [0x0b, 0x47, 0x48, 0x49] {
-        assert!(!codes.contains(&held), "0x{held:02x}");
+    // The number another open ticket holds: 0x49 (ticket 26).
+    assert!(!codes.contains(&0x49));
+}
+
+/// BEGIN twice, or COMMIT or ROLLBACK with nothing open, has a code of its
+/// own (issue #37, design 0025 Q2); the session-only error a lone
+/// statement gives stays a plain statement error.
+#[test]
+fn transaction_state_errors_carry_0x0b() {
+    use oakdb_sql::TransactionError;
+    for e in [TransactionError::AlreadyBegun, TransactionError::NotBegun] {
+        assert_eq!(
+            error_code(&SqlError::Transaction(e)),
+            code::TRANSACTION_STATE
+        );
     }
+    assert_eq!(
+        error_code(&SqlError::Transaction(TransactionError::NeedsSession)),
+        code::OTHER_STATEMENT
+    );
 }
