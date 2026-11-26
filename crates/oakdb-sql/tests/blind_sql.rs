@@ -251,7 +251,7 @@ fn null_is_allowed_in_non_key_columns() {
 }
 
 #[test]
-fn null_primary_key_is_a_type_mismatch_explicit_or_omitted() {
+fn null_primary_key_is_a_null_key_explicit_or_omitted() {
     let (_fs, db) = fresh();
     users(&db);
     let e = err(&db, "INSERT INTO users VALUES (NULL, 'a', NULL)");

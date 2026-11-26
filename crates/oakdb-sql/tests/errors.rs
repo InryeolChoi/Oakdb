@@ -227,7 +227,9 @@ fn the_shapes_do_not_catch_their_neighbours() {
     assert!(execute(&db, "SELECT * FROM if WHERE id IN (1)").is_ok());
 }
 
-/// Real typos next to the shapes are still syntax errors (E10).
+/// Real typos next to the shapes are still syntax errors (E10), and so is a
+/// misspelled keyword after the first word: what the parser does not
+/// recognize is a syntax error (PR #85 blind test F1).
 #[test]
 fn typos_next_to_the_shapes_are_still_syntax_errors() {
     let db = with_table();
@@ -237,9 +239,50 @@ fn typos_next_to_the_shapes_are_still_syntax_errors() {
         "SELECT * FROM t WHERE id = = 1",
         "CREATE TABLE u id INTEGER",
         "SELECT t. FROM t",
+        "SELECT * FROM t WHER id = 1",
+        "SELECT * FROM t WHERE id = 1 ORDR BY id",
+        "INSERT INTO t VALUS (1, 'a', NULL)",
+        "INSERT t VALUES (1, 'a', NULL)",
+        "UPDATE t SETT name = 'a'",
+        "DELETE t WHERE id = 1",
+        "DELETE FROM t WHER id = 1",
+        "UPDATE t SET name = 'a' WHER id = 1",
+        "CREATE TABL u (id INTEGER PRIMARY KEY)",
+        "CREATE TABLE u (id INTEGER PRIMRY KEY)",
+        "BEGIN TRANSACTON",
     ] {
         let e = execute(&db, sql).unwrap_err();
         assert_eq!(kind(&e), Kind::Syntax, "{sql:?}: {e:?}");
+    }
+}
+
+/// The clauses and statements of standard SQL that Oakdb does not run stay
+/// unsupported: the parser recognizes the word in its place (E10).
+#[test]
+fn known_clauses_in_their_place_stay_unsupported() {
+    let db = with_table();
+    for sql in [
+        "SELECT * FROM t ORDER BY id",
+        "SELECT * FROM t LIMIT 1",
+        "SELECT * FROM t WHERE id = 1 GROUP BY id",
+        "SELECT * FROM t JOIN u ON t.id = u.id",
+        "SELECT * FROM t AS x",
+        "DELETE FROM t RETURNING id",
+        "UPDATE t SET name = 'a' FROM u",
+        "INSERT INTO t SELECT * FROM t",
+        "INSERT INTO t DEFAULT VALUES",
+        "INSERT INTO t VALUES (2, 'b', NULL) ON CONFLICT DO NOTHING",
+        "INSERT OR REPLACE INTO t VALUES (2, 'b', NULL)",
+        "CREATE INDEX i ON t (name)",
+        "CREATE TABLE u (id INTEGER PRIMARY KEY NOT NULL)",
+        "CREATE TABLE u (id INTEGER PRIMARY KEY) WITHOUT ROWID",
+        "BEGIN IMMEDIATE",
+        "ROLLBACK TO s",
+        "DROP TABLE t",
+        "SELEC * FROM t",
+    ] {
+        let e = execute(&db, sql).unwrap_err();
+        assert_eq!(kind(&e), Kind::Unsupported, "{sql:?}: {e:?}");
     }
 }
 
@@ -313,15 +356,36 @@ fn a_null_key_names_its_column() {
 
 /// Messages follow design 0027's rules: `group: what`, starting in lower
 /// case, without a full stop at the end.
+/// docs/protocol.md section 6: every message is `kind: detail`, starts in
+/// lower case and has no full stop.
 #[test]
-fn messages_start_in_lower_case_and_have_no_full_stop() {
+fn messages_are_kind_then_detail_in_lower_case_with_no_full_stop() {
     for &(sql, _) in TABLE {
         let db = with_table();
         let message = execute(&db, sql).unwrap_err().to_string();
         let first = message.chars().next().unwrap();
         assert!(!first.is_uppercase(), "{sql:?}: {message}");
         assert!(!message.ends_with('.'), "{sql:?}: {message}");
+        assert!(message.contains(": "), "{sql:?}: {message}");
     }
+}
+
+/// One value is "1 value", one column "1 column".
+#[test]
+fn a_value_count_says_value_and_column_in_the_singular_for_one() {
+    let db = new_db();
+    execute(&db, "CREATE TABLE one (id INTEGER PRIMARY KEY)").unwrap();
+    execute(&db, "CREATE TABLE two (id INTEGER PRIMARY KEY, n INTEGER)").unwrap();
+    let message = execute(&db, "INSERT INTO two VALUES (1)")
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("holds 1 value,"), "{message}");
+    assert!(message.contains("2 columns are filled"), "{message}");
+    let message = execute(&db, "INSERT INTO one VALUES (1, 2)")
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("holds 2 values,"), "{message}");
+    assert!(message.contains("1 column is filled"), "{message}");
 }
 
 /// Design 0027 W2 (E9): two transactions insert the same key at once. The

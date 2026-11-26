@@ -430,3 +430,47 @@ fn transaction_state_errors_carry_0x0b() {
         code::OTHER_STATEMENT
     );
 }
+
+/// Each code's number, written out, as docs/protocol.md section 6 has it:
+/// the codes are a byte promise, so renumbering a constant must fail a
+/// test even where every other test compares by name (PR #85 review M15).
+#[test]
+fn each_code_has_its_documented_number() {
+    let documented: &[(u8, u8, &str)] = &[
+        (code::SYNTAX, 0x01, "SYNTAX"),
+        (code::UNSUPPORTED, 0x02, "UNSUPPORTED"),
+        (code::NO_SUCH_TABLE, 0x03, "NO_SUCH_TABLE"),
+        (code::NO_SUCH_COLUMN, 0x04, "NO_SUCH_COLUMN"),
+        (code::TABLE_EXISTS, 0x05, "TABLE_EXISTS"),
+        (code::DUPLICATE_COLUMN, 0x06, "DUPLICATE_COLUMN"),
+        (code::VALUE_COUNT, 0x07, "VALUE_COUNT"),
+        (code::DUPLICATE_KEY, 0x08, "DUPLICATE_KEY"),
+        (code::TYPE_MISMATCH, 0x09, "TYPE_MISMATCH"),
+        (code::SQL_CORRUPT, 0x0a, "SQL_CORRUPT"),
+        (code::TRANSACTION_STATE, 0x0b, "TRANSACTION_STATE"),
+        (code::ARITHMETIC, 0x0c, "ARITHMETIC"),
+        (code::NULL_KEY, 0x0d, "NULL_KEY"),
+        (code::OTHER_STATEMENT, 0x1f, "OTHER_STATEMENT"),
+        (code::CONFLICT, 0x20, "CONFLICT"),
+        (code::KEY_TOO_LARGE, 0x21, "KEY_TOO_LARGE"),
+        (code::VALUE_TOO_LARGE, 0x22, "VALUE_TOO_LARGE"),
+        (code::CORRUPT, 0x23, "CORRUPT"),
+        (code::IO, 0x24, "IO"),
+        (code::OUTCOME_UNKNOWN, 0x25, "OUTCOME_UNKNOWN"),
+        (code::STOPPED, 0x26, "STOPPED"),
+        (code::OTHER_ENGINE, 0x3f, "OTHER_ENGINE"),
+        (code::MALFORMED, 0x40, "MALFORMED"),
+        (code::FRAME_TOO_LARGE, 0x41, "FRAME_TOO_LARGE"),
+        (code::HANDSHAKE, 0x42, "HANDSHAKE"),
+        (code::NOT_UTF8, 0x43, "NOT_UTF8"),
+        (code::RESULT_TOO_LARGE, 0x44, "RESULT_TOO_LARGE"),
+        (code::TOO_MANY_CONNECTIONS, 0x45, "TOO_MANY_CONNECTIONS"),
+        (code::NOT_ALLOWED, 0x46, "NOT_ALLOWED"),
+        (code::IDLE_IN_TRANSACTION, 0x47, "IDLE_IN_TRANSACTION"),
+        (code::IDLE, 0x48, "IDLE"),
+        (code::INTERNAL, 0x7f, "INTERNAL"),
+    ];
+    for &(constant, number, name) in documented {
+        assert_eq!(constant, number, "code::{name}");
+    }
+}
