@@ -2,7 +2,6 @@
 //! the `bench-knobs` seat count (Q5, C6) and the new `Stats` counters
 //! (Q1, M2, M3, C5). Written from the design alone, without reading the
 //! implementation.
-#![cfg(feature = "bench-knobs")]
 
 use std::collections::BTreeSet;
 use std::panic::{self, AssertUnwindSafe};
