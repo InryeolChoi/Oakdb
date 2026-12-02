@@ -322,3 +322,9 @@ SQLite(`rusqlite`, `bundled`)는 C 코드를 함께 컴파일한다. 어디에 �
 | M4 | R1의 기준점을 `13eb756`이 아니라 **`b9c1959`**(main에서 #79 바로 앞) 대 **`9ba59b4`**(#79·#81 뒤)로 | `13eb756`은 티켓 16 브랜치의 커밋이라 그 뒤 16-1 리뷰 수정(#77)과 SQL(#78)까지 섞인다. 티켓 17만의 차이를 보려면 main의 바로 앞뒤가 맞다 |
 | M5 | 스레드마다 창 안에서 받은 커밋 수의 최소·최대(`thread_min`·`thread_max`)를 더 남김 | SQLite S1·S2에서 몇 스레드가 줄을 독차지하는지 보인다. 처리량만으로는 안 보인다 |
 | M6 | 창 안 지연(p50·p99)은 **창 안에서 성공한** 트랜잭션만으로 | 굶은 스레드가 창이 끝날 때까지 답을 못 받으면 그 기다림은 p99에 안 들어간다. 그래서 M5를 함께 본다 |
+
+## 검증 뒤 덧붙임 (PR #83 머지 뒤 리뷰, 사용자 결정)
+
+- **C6 "기본 꺼짐"은 `oakdb` 혼자 빌드할 때의 말이다.** `oakdb-bench`가 `oakdb`를 `bench-knobs`로 의존하므로, Cargo는 워크스페이스 빌드(`cargo test --all`, `cargo clippy --all-targets`)에서 이 기능을 모든 크레이트에 합쳐 켠다. 서버도 그 빌드에서는 `open_with_max_batch`가 있는 `oakdb`를 쓴다(쓰지는 않는다). 그래서 CI에 기능을 끈 `cargo clippy -p oakdb --all-targets`를 더했다(리뷰 S1).
+- **기능이 필요한 테스트는 `required-features`로 묶는다.** `planted_bugs`처럼 `tests/bench_knobs.rs`와 `tests/blind_bench_knobs.rs`를 `Cargo.toml`에 적었다. 기능 없이 이 테스트를 이름으로 부르면 Cargo가 "기능이 필요하다"고 알린다. 이름 없이 `cargo test -p oakdb`를 돌리면 Cargo는 여전히 말없이 건너뛴다(`planted_bugs`와 같다). 공유 헬퍼는 `tests/batches/mod.rs`로 옮겼다(리뷰 S2).
+- **바쁨 시간 초과 라운드**(Q16)는 보고서 첫머리에 개수와 라운드를 적는다. 중앙값에서는 빼지 않는다(리뷰 P7).

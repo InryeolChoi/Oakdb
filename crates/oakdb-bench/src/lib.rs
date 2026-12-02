@@ -123,8 +123,11 @@ impl FromStr for Workload {
 /// One round.
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Which database, and set up how.
     pub system: System,
+    /// What each transaction does (design 0026 Q2).
     pub workload: Workload,
+    /// How many threads commit at once.
     pub threads: usize,
     /// How long the threads commit before counting starts.
     pub warmup: Duration,
@@ -142,11 +145,18 @@ pub struct Config {
 /// [`Db::stats`], but for `largest_batch`, the largest of the round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineCounts {
+    /// Batches the commit thread wrote.
     pub batches: u64,
+    /// Syncs of the WAL.
     pub wal_syncs: u64,
+    /// Commits refused because another one wrote a key first.
     pub conflicts: u64,
+    /// The most commits one batch held since the database was opened,
+    /// preload and warm-up included.
     pub largest_batch: u64,
+    /// Batches by size: 1, 2-3, 4-7, ..., 64-127, 128 or more.
     pub batch_sizes: [u64; BATCH_SIZE_BUCKETS],
+    /// Time spent writing and syncing the WAL.
     pub wal_write_nanos: u64,
 }
 
@@ -176,15 +186,19 @@ pub struct Outcome {
     /// Every transaction answered with success, warm-up and the moment
     /// after the window included.
     pub total_commits: u64,
-    /// The median and 99th percentile of the time from a transaction's
-    /// start to its success, tries again included, over `commits`.
+    /// The median of the time from a transaction's start to its success,
+    /// tries again included, over `commits`.
     pub p50_us: f64,
+    /// The 99th percentile of the same.
     pub p99_us: f64,
-    /// Tries done again after a conflict (Oakdb) or a busy database.
+    /// Tries done again after a conflict: Oakdb's only. SQLite waits for
+    /// a busy database inside its busy handler, so it is always 0 there
+    /// and the wait shows in the latency instead (PR #83 review S5).
     pub retries: u64,
-    /// The fewest and the most commits one thread had in the window: how
-    /// fairly the threads took turns.
+    /// The fewest commits one thread had in the window: with the most,
+    /// how fairly the threads took turns.
     pub thread_commits_min: u64,
+    /// The most commits one thread had in the window.
     pub thread_commits_max: u64,
     /// SQLite transactions given up after the busy timeout: a round with
     /// any is recorded as failed (design 0026 Q16).
