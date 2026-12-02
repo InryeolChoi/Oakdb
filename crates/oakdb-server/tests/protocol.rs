@@ -274,6 +274,7 @@ fn only_codes_that_break_the_conversation_close_the_connection() {
         code::NOT_ALLOWED,
         code::IDLE_IN_TRANSACTION,
         code::IDLE,
+        code::SHUTTING_DOWN,
         code::INTERNAL,
     ] {
         assert!(closes(c), "0x{c:02x}");
@@ -405,12 +406,11 @@ fn no_two_codes_share_a_number() {
         code::NOT_ALLOWED,
         code::IDLE_IN_TRANSACTION,
         code::IDLE,
+        code::SHUTTING_DOWN,
         code::INTERNAL,
     ];
     let distinct: std::collections::HashSet<u8> = codes.iter().copied().collect();
     assert_eq!(distinct.len(), codes.len());
-    // The number another open ticket holds: 0x49 (ticket 26).
-    assert!(!codes.contains(&0x49));
 }
 
 /// BEGIN twice, or COMMIT or ROLLBACK with nothing open, has a code of its
@@ -468,6 +468,7 @@ fn each_code_has_its_documented_number() {
         (code::NOT_ALLOWED, 0x46, "NOT_ALLOWED"),
         (code::IDLE_IN_TRANSACTION, 0x47, "IDLE_IN_TRANSACTION"),
         (code::IDLE, 0x48, "IDLE"),
+        (code::SHUTTING_DOWN, 0x49, "SHUTTING_DOWN"),
         (code::INTERNAL, 0x7f, "INTERNAL"),
     ];
     for &(constant, number, name) in documented {

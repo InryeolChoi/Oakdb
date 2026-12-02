@@ -163,10 +163,8 @@ fn part_a(statements: u64, seed: u64) -> Tally {
     let db = Db::open(dir.path()).unwrap();
     let server = Server::bind(
         db,
-        Config {
-            port: 0,
-            ..Config::default()
-        },
+        // `Config` is non_exhaustive since ticket 26 (#38).
+        Config::default().with(|c| c.port = 0),
     )
     .unwrap();
     let addr = server.local_addr();
