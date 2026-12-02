@@ -223,36 +223,51 @@ impl fmt::Display for SqlError {
                 column,
                 message,
                 ..
-            } => write!(f, "syntax error at line {line}, column {column}: {message}"),
+            } => {
+                // Line and column are 0 until the parser's `locate` fills
+                // them in; every way in goes through it (PR #85 review S5).
+                debug_assert!(*line > 0 && *column > 0, "a syntax error not located");
+                write!(f, "syntax error at line {line}, column {column}: {message}")
+            }
             SqlError::Unsupported(what) => write!(f, "unsupported: {what}"),
             SqlError::NoSuchTable(table) => write!(f, "no such table: {table}"),
             SqlError::NoSuchColumn { table, column } => {
                 write!(f, "no such column: {table}.{column}")
             }
-            SqlError::TableExists(table) => write!(f, "table {table} already exists"),
-            SqlError::DuplicateColumn(column) => write!(f, "column {column} is named twice"),
+            SqlError::TableExists(table) => write!(f, "table already exists: {table}"),
+            SqlError::DuplicateColumn(column) => {
+                write!(f, "duplicate column: {column} is named twice")
+            }
             SqlError::ValueCount { expected, found } => write!(
                 f,
-                "a row holds {found} values, but {expected} columns are filled"
+                "wrong number of values: a row holds {found} value{}, but {expected} column{} \
+                 filled",
+                if *found == 1 { "" } else { "s" },
+                if *expected == 1 { " is" } else { "s are" },
             ),
-            SqlError::DuplicateKey { table } => {
-                write!(f, "a row with this primary key already exists in {table}")
-            }
+            SqlError::DuplicateKey { table } => write!(
+                f,
+                "duplicate key: a row with this primary key already exists in {table}"
+            ),
+            // `found` is always `Some` since issue #34 (design 0027, small
+            // question 1); no arm of its own is kept for `None`.
             SqlError::TypeMismatch {
                 column,
                 expected,
-                found: Some(found),
-            } => write!(f, "column {column} is {expected}, but the value is {found}"),
-            SqlError::TypeMismatch {
-                column,
-                found: None,
-                ..
-            } => write!(f, "column {column} is the primary key and cannot be NULL"),
+                found,
+            } => {
+                let found = found.map_or_else(|| "NULL".to_owned(), |t| t.to_string());
+                write!(
+                    f,
+                    "type error: column {column} is {expected}, but the value is {found}"
+                )
+            }
             SqlError::Type(what) => write!(f, "type error: {what}"),
             SqlError::Arithmetic(what) => write!(f, "arithmetic error: {what}"),
-            SqlError::NullKey { column } => {
-                write!(f, "column {column} is the primary key and cannot be NULL")
-            }
+            SqlError::NullKey { column } => write!(
+                f,
+                "null key: column {column} is the primary key and cannot be NULL"
+            ),
             SqlError::Corrupt(reason) => write!(f, "stored SQL data is corrupt: {reason}"),
             SqlError::Transaction(e) => write!(f, "transaction error: {e}"),
             // Not the engine's text, which names an internal key and says

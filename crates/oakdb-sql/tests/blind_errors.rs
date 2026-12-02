@@ -590,7 +590,7 @@ fn transaction_state_error_is_its_own_kind() {
 fn every_kind_covers_each_kind_in_the_table() {
     // Each kind in the table appears in every_kind() at least once.
     let kinds = every_kind();
-    let has = |f: &dyn Fn(&SqlError) -> bool| kinds.iter().any(|k| f(k));
+    let has = |f: &dyn Fn(&SqlError) -> bool| kinds.iter().any(f);
     assert!(has(&|k| matches!(k, SqlError::Syntax { .. })));
     assert!(has(&|k| matches!(k, SqlError::Unsupported(_))));
     assert!(has(&|k| matches!(k, SqlError::TypeMismatch { .. })));

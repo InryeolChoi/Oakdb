@@ -351,7 +351,8 @@ fn forms_oakdb_does_not_support_say_so() {
         "UPDATE t SET n = 1 FROM t",
         "UPDATE t SET n = 1 RETURNING n",
         "UPDATE t SET n = 1 WHERE id = 1 ORDER BY id",
-        "DELETE t WHERE id = 1",
+        // `DELETE t WHERE id = 1` moved to the syntax errors: design 0027
+        // E10 (PR #85 blind test F1) supersedes design 0022 here.
         "DELETE FROM t LIMIT 1",
         "DELETE FROM t WHERE id = 1 RETURNING id",
         "UPDATE t SET n = 1; DELETE FROM t",
@@ -376,6 +377,7 @@ fn broken_statements_are_syntax_errors() {
         "DELETE",
         "DELETE FROM",
         "DELETE FROM t WHERE",
+        "DELETE t WHERE id = 1",
         "UPDATE t SET set = 1",
     ] {
         assert!(

@@ -644,7 +644,10 @@ fn the_unsupported_forms_of_design_section_two_are_named_as_unsupported() {
         "UPDATE t SET a = 1 ORDER BY id",
         "UPDATE t SET (a, b) = (1, 'x')",
         "UPDATE t SET a = DEFAULT",
-        "DELETE t",
+        // `DELETE t` (no FROM) was here, as design 0022 lists it. Design
+        // 0027 E10 later drew the line at what the parser recognizes, and a
+        // word where FROM goes is not recognized: it is a syntax error now
+        // (PR #85 blind test F1, user decision).
         "TRUNCATE t",
     ] {
         match execute(&db, sql) {
