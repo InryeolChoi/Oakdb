@@ -21,6 +21,10 @@ loom = "0.7"
 # history checker find them (design 0024 V6). Off by default; even when on,
 # a database has none unless it is opened with one.
 planted-bugs = []
+# Knobs a benchmark turns that no user needs (issue #30, design 0026 Q5):
+# `Db::open_with_max_batch`, to turn group commit off. Off by default; even
+# when on, a database opened the usual way has batches of `MAX_BATCH`.
+bench-knobs = []
 
 [dev-dependencies]
 oakdb-history = { path = "../oakdb-history" }
@@ -35,6 +39,17 @@ harness = false
 [[test]]
 name = "planted_bugs"
 required-features = ["planted-bugs"]
+
+# Group commit turned off for the benchmark (issue #30). Listed so that a
+# build without the feature shows these as skipped, not left out unseen
+# (PR #83 review S2).
+[[test]]
+name = "bench_knobs"
+required-features = ["bench-knobs"]
+
+[[test]]
+name = "blind_bench_knobs"
+required-features = ["bench-knobs"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
