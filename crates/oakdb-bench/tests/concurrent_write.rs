@@ -34,7 +34,10 @@ fn every_system_commits_from_several_threads() {
     for system in ALL {
         let dir = tempfile::tempdir().unwrap();
         let out = run(dir.path(), &config(system, Workload::Distinct, 3));
-        assert!(out.commits > 0, "{system:?}: {out:?}");
+        // Commits at all, not inside the window: on a slow runner one sync
+        // or checkpoint can outlast a 150 ms window, and SQLite S2 once
+        // answered 65 commits with none inside it (PR #88, ticket 27).
+        assert!(out.total_commits > 0, "{system:?}: {out:?}");
         assert!(out.total_commits >= out.commits, "{system:?}: {out:?}");
         assert_eq!(out.timeouts, 0, "{system:?}: {out:?}");
         assert!(out.p50_us <= out.p99_us, "{system:?}: {out:?}");
