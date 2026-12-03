@@ -1,13 +1,41 @@
 //! The network benchmark (issue #39, design 0029): a load generator that
-//! speaks Oakdb's protocol to any server behind it.
+//! speaks Oakdb's protocol, through the same [`Client`] users have, to
+//! whatever server is behind the port: Oakdb's (`net_server`) or SQLite
+//! behind the same protocol (`sqlite_server`).
+//!
+//! [`run_load`] connects [`LoadConfig::clients`] clients, each on a thread
+//! of its own (design 0029 Q6), waits until all have said HELLO, then
+//! lets them work: a warm-up, then a window in which only answers that
+//! arrive inside it count (Q7). In the closed loop each client sends its
+//! next request as soon as the last is answered; in the open loop it sends
+//! on a schedule and times each request from when it was due, so a server
+//! that stalls is charged for every request that waited (coordinated
+//! omission, Q4).
 
+use std::fmt::Write as _;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Barrier, Mutex, OnceLock, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use oakdb::fs::Fs;
 use oakdb::Db;
+use oakdb_server::client::{Client, ClientError};
+use oakdb_server::protocol::{closes, code};
+use oakdb_sql::{Output, Value};
 
-/// Latencies in microseconds, counted in buckets (design 0029 Q10).
+// ---- the histogram (design 0029 Q10) ----
+
+/// Values below this have a bucket each.
+const EXACT: u64 = 16;
+
+/// Latencies in microseconds, counted in buckets: one a value below 16,
+/// then sixteen to each power of two, so a bucket is at most 1/16 of its
+/// lower bound wide and a quantile is off by at most about 6%. Hand-made
+/// rather than a crate so the same buckets go to the CSV and back
+/// (design 0029 Q10).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Histogram {
     counts: Vec<u64>,
@@ -15,107 +43,820 @@ pub struct Histogram {
 }
 
 impl Histogram {
+    /// An empty histogram.
     pub fn new() -> Self {
-        todo!()
+        Self::default()
     }
-    pub fn bucket_of(_v: u64) -> usize {
-        todo!()
+
+    /// The bucket that `v` falls in.
+    pub fn bucket_of(v: u64) -> usize {
+        if v < EXACT {
+            return v as usize;
+        }
+        let power = 63 - u64::from(v.leading_zeros()); // 4 or more
+        let sub = (v >> (power - 4)) & 15;
+        (EXACT + (power - 4) * 16 + sub) as usize
     }
-    pub fn bucket_low(_b: usize) -> u64 {
-        todo!()
+
+    /// The smallest value bucket `b` holds; bucket `b + 1` starts where it
+    /// ends.
+    pub fn bucket_low(b: usize) -> u64 {
+        let b = b as u64;
+        if b < EXACT {
+            return b;
+        }
+        let (group, sub) = ((b - EXACT) / 16, (b - EXACT) % 16);
+        (16 + sub) << group
     }
-    pub fn record(&mut self, _v: u64) {
-        todo!()
+
+    /// Counts `v`.
+    pub fn record(&mut self, v: u64) {
+        let b = Self::bucket_of(v);
+        if self.counts.len() <= b {
+            self.counts.resize(b + 1, 0);
+        }
+        self.counts[b] += 1;
+        self.sum += u128::from(v);
     }
+
+    /// How many values were counted.
     pub fn count(&self) -> u64 {
-        todo!()
+        self.counts.iter().sum()
     }
+
+    /// The mean of the values counted, exact; 0 if none.
     pub fn mean(&self) -> f64 {
-        todo!()
+        match self.count() {
+            0 => 0.0,
+            n => self.sum as f64 / n as f64,
+        }
     }
-    pub fn quantile(&self, _q: f64) -> f64 {
-        todo!()
+
+    /// The `q` quantile (0 to 1): the middle of the bucket that holds it,
+    /// or the value itself below 16. 0 if nothing was counted.
+    pub fn quantile(&self, q: f64) -> f64 {
+        let n = self.count();
+        if n == 0 {
+            return 0.0;
+        }
+        let rank = ((q * n as f64).ceil() as u64).clamp(1, n);
+        let mut seen = 0;
+        for (b, &c) in self.counts.iter().enumerate() {
+            seen += c;
+            if seen >= rank {
+                let (lo, hi) = (Self::bucket_low(b), Self::bucket_low(b + 1));
+                return if hi - lo == 1 {
+                    lo as f64
+                } else {
+                    (lo + hi) as f64 / 2.0
+                };
+            }
+        }
+        unreachable!("rank {rank} is at most the count {n}")
     }
-    pub fn merge(&mut self, _other: &Histogram) {
-        todo!()
+
+    /// Adds `other`'s counts to these.
+    pub fn merge(&mut self, other: &Histogram) {
+        if self.counts.len() < other.counts.len() {
+            self.counts.resize(other.counts.len(), 0);
+        }
+        for (mine, theirs) in self.counts.iter_mut().zip(&other.counts) {
+            *mine += theirs;
+        }
+        self.sum += other.sum;
     }
+
+    /// The form that goes in a CSV cell: `sum;bucket:count,...`, nonempty
+    /// buckets only.
     pub fn encode(&self) -> String {
-        todo!()
+        let mut out = format!("{};", self.sum);
+        let mut first = true;
+        for (b, &c) in self.counts.iter().enumerate().filter(|(_, &c)| c > 0) {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            let _ = write!(out, "{b}:{c}");
+        }
+        out
     }
-    pub fn decode(_s: &str) -> Option<Histogram> {
-        todo!()
+
+    /// Reads back what [`Histogram::encode`] wrote.
+    pub fn decode(s: &str) -> Option<Histogram> {
+        let (sum, buckets) = s.split_once(';')?;
+        let mut h = Histogram {
+            counts: Vec::new(),
+            sum: sum.parse().ok()?,
+        };
+        for cell in buckets.split(',').filter(|c| !c.is_empty()) {
+            let (b, c) = cell.split_once(':')?;
+            let (b, c): (usize, u64) = (b.parse().ok()?, c.parse().ok()?);
+            if h.counts.len() <= b {
+                h.counts.resize(b + 1, 0);
+            }
+            h.counts[b] = c;
+        }
+        Some(h)
     }
 }
 
-/// What each request does (design 0029 Q3).
+// ---- the workloads (design 0029 Q3) ----
+
+/// What each request does (design 0029 Q3). All SQL, on
+/// `t(id INTEGER PRIMARY KEY, v TEXT)` with [`LoadConfig::preload`] rows,
+/// and `h(id INTEGER PRIMARY KEY, n INTEGER)` with [`LoadConfig::hot`]
+/// counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetWorkload {
+    /// An autocommitted INSERT of a new row; clients never share an id.
     N1,
+    /// An autocommitted SELECT of one preloaded row: no sync.
     N2,
+    /// N2 nine times in ten, N1 the tenth.
     N3,
+    /// `BEGIN`, SELECT and UPDATE of a row of the client's own, `COMMIT`.
     N4,
+    /// N4 on one of the hot counters, +1; a conflict starts it over.
     N5,
 }
 
-/// How the load is put on (Q4).
+impl NetWorkload {
+    /// The name the binary takes and prints.
+    pub fn name(self) -> &'static str {
+        match self {
+            NetWorkload::N1 => "n1",
+            NetWorkload::N2 => "n2",
+            NetWorkload::N3 => "n3",
+            NetWorkload::N4 => "n4",
+            NetWorkload::N5 => "n5",
+        }
+    }
+}
+
+impl FromStr for NetWorkload {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        [
+            NetWorkload::N1,
+            NetWorkload::N2,
+            NetWorkload::N3,
+            NetWorkload::N4,
+            NetWorkload::N5,
+        ]
+        .into_iter()
+        .find(|w| w.name() == s)
+        .ok_or_else(|| format!("unknown workload {s}"))
+    }
+}
+
+/// Bits of an id that tell whose it is: a client's index, or
+/// [`PRELOADED`]. Up to 4 095 clients (ticket 28 goes to thousands).
+const OWNER_BITS: u32 = 12;
+/// The owner bits of a preloaded row.
+const PRELOADED: u64 = (1 << OWNER_BITS) - 1;
+/// The most clients ids can tell apart.
+pub const MAX_CLIENTS: usize = PRELOADED as usize;
+
+/// The id of the `i`th row of `owner`: `i` scattered over 40 bits by a
+/// multiplication by an odd number, which no two `i` share, so rows land
+/// all over the tree and never collide.
+fn row_id(i: u64, owner: u64) -> i64 {
+    let scattered = i.wrapping_mul(0x9E37_79B9_7F4A_7C15) & ((1 << 40) - 1);
+    ((scattered << OWNER_BITS) | owner) as i64
+}
+
+/// The 100-byte value of every row (design 0029 Q3).
+fn value() -> String {
+    format!("'{}'", "v".repeat(100))
+}
+
+/// The statements that make the benchmark's tables and put in `rows` rows
+/// and `hot` counters: the same for Oakdb and SQLite.
+pub fn preload_statements(rows: usize, hot: usize) -> Vec<String> {
+    let mut out = vec![
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)".to_owned(),
+        "CREATE TABLE h (id INTEGER PRIMARY KEY, n INTEGER)".to_owned(),
+    ];
+    let v = value();
+    let ids: Vec<u64> = (0..rows as u64).collect();
+    for chunk in ids.chunks(200) {
+        let rows: Vec<String> = chunk
+            .iter()
+            .map(|&j| format!("({}, {v})", row_id(j, PRELOADED)))
+            .collect();
+        out.push(format!("INSERT INTO t VALUES {}", rows.join(", ")));
+    }
+    if hot > 0 {
+        let counters: Vec<String> = (0..hot).map(|k| format!("({k}, 0)")).collect();
+        out.push(format!("INSERT INTO h VALUES {}", counters.join(", ")));
+    }
+    out
+}
+
+/// Makes the tables and puts in the rows on `db`, then checkpoints so the
+/// round starts with an empty WAL (design 0029 Q7).
+pub fn preload_oak<F: Fs>(db: &Db<F>, rows: usize, hot: usize) {
+    for sql in preload_statements(rows, hot) {
+        oakdb_sql::execute(db, &sql).expect("preload");
+    }
+    db.checkpoint().expect("checkpoint after the preload");
+}
+
+/// A small deterministic random number generator, one a client.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64, client: usize) -> Rng {
+        Rng(seed ^ (client as u64 + 1).wrapping_mul(0xA076_1D64_78BD_642F))
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n.max(1)
+    }
+}
+
+/// One client's state for its workload.
+struct Work {
+    workload: NetWorkload,
+    client: usize,
+    clients: usize,
+    preload: u64,
+    hot: u64,
+    rng: Rng,
+    /// Rows this client has inserted, for its next new id.
+    inserted: u64,
+}
+
+/// How one request ended.
+enum Ended {
+    /// It succeeded, after `retries` conflicts.
+    Done { retries: u64 },
+    /// The server answered with an error that leaves the connection open.
+    Failed { retries: u64 },
+    /// The connection is gone: this client stops.
+    Lost { retries: u64 },
+}
+
+impl Work {
+    fn preloaded(&mut self) -> i64 {
+        row_id(self.rng.below(self.preload), PRELOADED)
+    }
+
+    fn insert(&mut self) -> String {
+        let id = row_id(self.inserted, self.client as u64);
+        self.inserted += 1;
+        format!("INSERT INTO t VALUES ({id}, {})", value())
+    }
+
+    fn read(&mut self) -> String {
+        format!("SELECT v FROM t WHERE id = {}", self.preloaded())
+    }
+
+    /// A preloaded row only this client writes, if there are enough rows.
+    fn own_row(&mut self) -> i64 {
+        let per = (self.preload / self.clients as u64).max(1);
+        let j = (self.client as u64 + self.clients as u64 * self.rng.below(per)) % self.preload;
+        row_id(j, PRELOADED)
+    }
+
+    /// The statements of one request.
+    fn next(&mut self) -> Vec<String> {
+        match self.workload {
+            NetWorkload::N1 => vec![self.insert()],
+            NetWorkload::N2 => vec![self.read()],
+            NetWorkload::N3 if self.rng.below(10) == 0 => vec![self.insert()],
+            NetWorkload::N3 => vec![self.read()],
+            NetWorkload::N4 => {
+                let id = self.own_row();
+                vec![
+                    "BEGIN".to_owned(),
+                    format!("SELECT v FROM t WHERE id = {id}"),
+                    format!("UPDATE t SET v = {} WHERE id = {id}", value()),
+                    "COMMIT".to_owned(),
+                ]
+            }
+            NetWorkload::N5 => {
+                let k = self.rng.below(self.hot);
+                vec![
+                    "BEGIN".to_owned(),
+                    format!("SELECT n FROM h WHERE id = {k}"),
+                    format!("UPDATE h SET n = n + 1 WHERE id = {k}"),
+                    "COMMIT".to_owned(),
+                ]
+            }
+        }
+    }
+
+    /// Sends one request's statements; a conflict (0x20) rolls back what is
+    /// open and starts the request over (design 0029 Q17).
+    fn run(&mut self, client: &mut Client) -> Ended {
+        let statements = self.next();
+        let mut retries = 0;
+        'again: loop {
+            for sql in &statements {
+                match client.query(sql) {
+                    Ok(_) => {}
+                    Err(ClientError::Server { code: c, .. }) if c == code::CONFLICT => {
+                        retries += 1;
+                        if client.in_transaction() && rollback(client).is_err() {
+                            return Ended::Lost { retries };
+                        }
+                        continue 'again;
+                    }
+                    Err(ClientError::Server { code: c, .. }) if !closes(c) => {
+                        if client.in_transaction() && rollback(client).is_err() {
+                            return Ended::Lost { retries };
+                        }
+                        return Ended::Failed { retries };
+                    }
+                    Err(_) => return Ended::Lost { retries },
+                }
+            }
+            return Ended::Done { retries };
+        }
+    }
+}
+
+fn rollback(client: &mut Client) -> Result<(), ClientError> {
+    client.query("ROLLBACK").map(|_| ())
+}
+
+// ---- the load generator (design 0029 Q4-Q7) ----
+
+/// How the load is put on (design 0029 Q4).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mode {
+    /// Each client sends its next request when the last is answered.
     Closed,
-    Open { rate: f64 },
+    /// The clients together send `rate` requests a second on a schedule,
+    /// each timed from when it was due.
+    Open {
+        /// Requests a second, all clients together.
+        rate: f64,
+    },
+    /// Each client connects, says HELLO and closes, over and over: what a
+    /// connection costs (design 0029 Q1).
     Connect,
-    Idle { hold: Duration },
+    /// The clients connect and then do nothing for `hold`: what an idle
+    /// connection costs the server, read from outside.
+    Idle {
+        /// How long the clients stay connected after the warm-up.
+        hold: Duration,
+    },
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Closed => "closed",
+            Mode::Open { .. } => "open",
+            Mode::Connect => "connect",
+            Mode::Idle { .. } => "idle",
+        }
+    }
 }
 
 /// One run of the load generator.
 #[derive(Debug, Clone)]
 pub struct LoadConfig {
+    /// The server.
     pub addr: SocketAddr,
+    /// What each request does.
     pub workload: NetWorkload,
+    /// How many clients, each on a connection and a thread of its own.
     pub clients: usize,
+    /// Closed or open loop, or connection or idle costs.
     pub mode: Mode,
+    /// How long the clients work before counting starts (design 0029 Q7).
     pub warmup: Duration,
+    /// How long answers are counted.
     pub window: Duration,
+    /// How many rows the server preloaded, to pick ids to read.
     pub preload: usize,
+    /// How many hot counters the server preloaded (N5).
     pub hot: usize,
+    /// Where each client's choices come from.
     pub seed: u64,
+    /// Clients that keep trying to connect during the window, past the
+    /// server's limit (design 0029 Q2).
     pub extra_clients: usize,
 }
 
 impl LoadConfig {
-    pub fn new(_addr: SocketAddr, _workload: NetWorkload, _clients: usize) -> Self {
-        todo!()
+    /// The design's defaults: closed loop, 1 s warm-up, 5 s window, 10 000
+    /// rows, 16 hot counters (design 0029 Q3, Q7).
+    pub fn new(addr: SocketAddr, workload: NetWorkload, clients: usize) -> Self {
+        LoadConfig {
+            addr,
+            workload,
+            clients,
+            mode: Mode::Closed,
+            warmup: Duration::from_secs(1),
+            window: Duration::from_secs(5),
+            preload: 10_000,
+            hot: 16,
+            seed: 1,
+            extra_clients: 0,
+        }
     }
 }
 
 /// What one run measured.
 #[derive(Debug, Clone)]
 pub struct LoadOutcome {
+    /// What was run.
+    pub config: LoadConfig,
+    /// Requests that succeeded with their answer inside the window.
     pub commits: u64,
+    /// Requests that succeeded at any time: warm-up and the moment after
+    /// the window included.
     pub total_commits: u64,
+    /// Requests the server refused with an error that keeps the connection.
     pub errors: u64,
+    /// Requests started over after a conflict (0x20).
     pub retries: u64,
+    /// Requests sent whose connection was lost before an answer.
     pub unanswered: u64,
+    /// Latency of each request counted in `commits`, in µs: from when it
+    /// was sent (closed loop) or due (open loop) to its answer.
     pub latency: Histogram,
+    /// Open loop: how late each counted request was sent after it was due.
     pub late: Histogram,
+    /// The fewest requests one client had counted.
     pub thread_min: u64,
+    /// The most requests one client had counted.
     pub thread_max: u64,
+    /// From starting to connect until every client had said HELLO: a burst
+    /// of `clients` connections at once (design 0029 Q1).
+    pub connect_us: u64,
+    /// Clients that could not connect.
+    pub connect_failures: u64,
+    /// Extra clients' attempts turned away with 0x45.
     pub rejected: u64,
+    /// Time from connecting to the 0x45, all rejections together, in µs.
+    pub reject_us: u64,
+    /// This process's CPU time during the window, user and system, in µs.
+    pub cpu_us: u64,
+    /// N5: what the hot counters add up to after the run.
     pub hot_sum: Option<u64>,
+    /// Closed loop: clients ÷ (throughput × mean latency), which Little's
+    /// law says is 1 when the generator times right (design 0029 Q4).
     pub little: Option<f64>,
 }
 
 impl LoadOutcome {
+    /// Requests counted a second.
     pub fn per_second(&self) -> f64 {
-        todo!()
+        let secs = self.config.window.as_secs_f64();
+        if secs == 0.0 {
+            0.0
+        } else {
+            self.commits as f64 / secs
+        }
     }
+
+    /// One line of `name=value` fields: what `net_load` prints.
     pub fn line(&self) -> String {
-        todo!()
+        let c = &self.config;
+        let rate = match c.mode {
+            Mode::Open { rate } => rate,
+            _ => 0.0,
+        };
+        let p999 = if self.latency.count() >= 10_000 {
+            format!("{:.1}", self.latency.quantile(0.999))
+        } else {
+            String::new()
+        };
+        format!(
+            "clients={} workload={} mode={} rate={rate} extra={} window_s={:.3} commits={} \
+             total_commits={} per_second={:.1} errors={} retries={} unanswered={} p50_us={:.1} \
+             p99_us={:.1} p999_us={p999} mean_us={:.1} thread_min={} thread_max={} \
+             connect_us={} connect_failures={} rejected={} reject_us={} late_p99_us={:.1} \
+             little={} load_cpu_us={} hot_sum={} hist={} late_hist={}",
+            c.clients,
+            c.workload.name(),
+            c.mode.name(),
+            c.extra_clients,
+            c.window.as_secs_f64(),
+            self.commits,
+            self.total_commits,
+            self.per_second(),
+            self.errors,
+            self.retries,
+            self.unanswered,
+            self.latency.quantile(0.5),
+            self.latency.quantile(0.99),
+            self.latency.mean(),
+            self.thread_min,
+            self.thread_max,
+            self.connect_us,
+            self.connect_failures,
+            self.rejected,
+            self.reject_us,
+            self.late.quantile(0.99),
+            self.little.map_or(String::new(), |l| format!("{l:.3}")),
+            self.cpu_us,
+            self.hot_sum.map_or(String::new(), |s| s.to_string()),
+            self.latency.encode(),
+            self.late.encode(),
+        )
     }
 }
 
-pub fn preload_oak<F: Fs>(_db: &Db<F>, _rows: usize, _hot: usize) {
-    todo!()
+/// Each client thread's stack: the server's (design 0029 Q16).
+const STACK: usize = 256 * 1024;
+
+/// What one client counted.
+#[derive(Default)]
+struct Counted {
+    commits: u64,
+    total: u64,
+    errors: u64,
+    retries: u64,
+    unanswered: u64,
+    latency: Histogram,
+    late: Histogram,
+    connected: bool,
 }
-pub fn run_load(_config: &LoadConfig) -> LoadOutcome {
-    todo!()
+
+/// When the window opens and closes, set once every client is connected.
+#[derive(Clone, Copy)]
+struct Window {
+    start: Instant,
+    from: Instant,
+    to: Instant,
+}
+
+impl Window {
+    fn holds(&self, t: Instant) -> bool {
+        self.from <= t && t < self.to
+    }
+}
+
+fn micros(d: Duration) -> u64 {
+    u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
+}
+
+fn sleep_until(at: Instant) {
+    let now = Instant::now();
+    if at > now {
+        thread::sleep(at - now);
+    }
+}
+
+/// This process's CPU time so far, user and system, in µs.
+pub fn cpu_us() -> u64 {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `getrusage` fills the struct it is given; RUSAGE_SELF is
+    // always a valid target.
+    let usage = unsafe {
+        libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr());
+        usage.assume_init()
+    };
+    let us = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
+    us(usage.ru_utime) + us(usage.ru_stime)
+}
+
+/// One client: connects, waits for the others, then works until `stop`.
+fn client(
+    config: &LoadConfig,
+    index: usize,
+    ready: &Barrier,
+    go: &Barrier,
+    window: &OnceLock<Window>,
+    stop: &AtomicBool,
+) -> Counted {
+    let mut counted = Counted::default();
+    let connected = Client::connect(config.addr);
+    ready.wait();
+    go.wait();
+    let w = *window
+        .get()
+        .expect("the window is set before the clients go");
+    let mut client = match connected {
+        Ok(client) => client,
+        Err(_) => return counted,
+    };
+    counted.connected = true;
+    let mut work = Work {
+        workload: config.workload,
+        client: index,
+        clients: config.clients,
+        preload: config.preload as u64,
+        hot: config.hot as u64,
+        rng: Rng::new(config.seed, index),
+        inserted: 0,
+    };
+    match config.mode {
+        Mode::Idle { hold } => {
+            sleep_until(w.from + hold);
+            drop(client);
+        }
+        Mode::Connect => {
+            drop(client);
+            while !stop.load(Ordering::Acquire) {
+                let sent = Instant::now();
+                let ok = Client::connect(config.addr).is_ok();
+                let answered = Instant::now();
+                if !ok {
+                    counted.errors += 1;
+                    continue;
+                }
+                counted.total += 1;
+                if w.holds(answered) {
+                    counted.commits += 1;
+                    counted.latency.record(micros(answered - sent));
+                }
+            }
+        }
+        Mode::Closed | Mode::Open { .. } => {
+            let interval = match config.mode {
+                Mode::Open { rate } => Some(Duration::from_secs_f64(config.clients as f64 / rate)),
+                _ => None,
+            };
+            let mut due = w.start
+                + interval.map_or(Duration::ZERO, |i| i * index as u32 / config.clients as u32);
+            while !stop.load(Ordering::Acquire) {
+                if interval.is_some() {
+                    sleep_until(due);
+                }
+                let sent = Instant::now();
+                let ended = work.run(&mut client);
+                let answered = Instant::now();
+                let (retries, lost, ok) = match ended {
+                    Ended::Done { retries } => (retries, false, true),
+                    Ended::Failed { retries } => (retries, false, false),
+                    Ended::Lost { retries } => (retries, true, false),
+                };
+                counted.retries += retries;
+                if lost {
+                    counted.unanswered += 1;
+                    return counted;
+                }
+                if !ok {
+                    counted.errors += 1;
+                } else {
+                    counted.total += 1;
+                    if w.holds(answered) {
+                        counted.commits += 1;
+                        let from = if interval.is_some() { due } else { sent };
+                        counted.latency.record(micros(answered - from));
+                        if interval.is_some() {
+                            counted
+                                .late
+                                .record(micros(sent.saturating_duration_since(due)));
+                        }
+                    }
+                }
+                if let Some(i) = interval {
+                    due += i;
+                }
+            }
+        }
+    }
+    counted
+}
+
+/// An extra client past the limit: tries to connect over and over during
+/// the window and counts the times it is turned away (design 0029 Q2).
+fn extra(config: &LoadConfig, window: Window, stop: &AtomicBool) -> (u64, u64) {
+    let (mut rejected, mut reject_us) = (0, 0);
+    sleep_until(window.from);
+    while !stop.load(Ordering::Acquire) {
+        let tried = Instant::now();
+        match Client::connect(config.addr) {
+            Err(ClientError::Server { code: c, .. }) if c == code::TOO_MANY_CONNECTIONS => {
+                rejected += 1;
+                reject_us += micros(tried.elapsed());
+            }
+            // Let in, because someone left; or the network failed. Either
+            // way, try again.
+            _ => thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    (rejected, reject_us)
+}
+
+/// What the hot counters add up to, read by a client of its own.
+fn hot_sum(addr: SocketAddr) -> Option<u64> {
+    let mut client = Client::connect(addr).ok()?;
+    match client.query("SELECT n FROM h").ok()? {
+        Output::Rows { rows, .. } => Some(
+            rows.iter()
+                .map(|row| match row.first() {
+                    Some(Value::Integer(n)) => *n as u64,
+                    _ => 0,
+                })
+                .sum(),
+        ),
+        _ => None,
+    }
+}
+
+/// Runs the load once and reports what it measured.
+pub fn run_load(config: &LoadConfig) -> LoadOutcome {
+    assert!(
+        config.clients <= MAX_CLIENTS,
+        "at most {MAX_CLIENTS} clients"
+    );
+    let _ = oakdb_server::rlimit::raise_fd_limit(
+        (config.clients + config.extra_clients) as u64 * 2 + 64,
+    );
+    let ready = Barrier::new(config.clients + 1);
+    let go = Barrier::new(config.clients + 1);
+    let window = OnceLock::new();
+    let stop = AtomicBool::new(false);
+    let extras = Mutex::new((0u64, 0u64));
+    let (counted, connect_us, cpu) = thread::scope(|s| {
+        let began = Instant::now();
+        let clients: Vec<_> = (0..config.clients)
+            .map(|i| {
+                let (ready, go, window, stop) = (&ready, &go, &window, &stop);
+                thread::Builder::new()
+                    .stack_size(STACK)
+                    .spawn_scoped(s, move || client(config, i, ready, go, window, stop))
+                    .expect("start a client thread")
+            })
+            .collect();
+        ready.wait();
+        let connect_us = micros(began.elapsed());
+        let start = Instant::now();
+        let w = Window {
+            start,
+            from: start + config.warmup,
+            to: start + config.warmup + config.window,
+        };
+        window.set(w).unwrap_or_else(|_| unreachable!("set once"));
+        go.wait();
+        for _ in 0..config.extra_clients {
+            let (stop, extras) = (&stop, &extras);
+            thread::Builder::new()
+                .stack_size(STACK)
+                .spawn_scoped(s, move || {
+                    let (r, us) = extra(config, w, stop);
+                    let mut e = extras.lock().unwrap_or_else(PoisonError::into_inner);
+                    e.0 += r;
+                    e.1 += us;
+                })
+                .expect("start an extra client thread");
+        }
+        sleep_until(w.from);
+        let cpu_from = cpu_us();
+        let end = match config.mode {
+            Mode::Idle { hold } => w.from + hold,
+            _ => w.to,
+        };
+        sleep_until(end);
+        let cpu = cpu_us() - cpu_from;
+        stop.store(true, Ordering::Release);
+        let counted: Vec<Counted> = clients
+            .into_iter()
+            .map(|c| c.join().expect("a client thread panicked"))
+            .collect();
+        (counted, connect_us, cpu)
+    });
+    let (rejected, reject_us) = *extras.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut latency = Histogram::new();
+    let mut late = Histogram::new();
+    let connected: Vec<&Counted> = counted.iter().filter(|c| c.connected).collect();
+    for c in &counted {
+        latency.merge(&c.latency);
+        late.merge(&c.late);
+    }
+    let sum = |f: fn(&Counted) -> u64| counted.iter().map(f).sum::<u64>();
+    let commits = sum(|c| c.commits);
+    let little = match config.mode {
+        Mode::Closed if commits > 0 && !config.window.is_zero() => {
+            let x = commits as f64 / config.window.as_secs_f64();
+            let r = latency.mean() / 1e6;
+            Some(connected.len() as f64 / (x * r))
+        }
+        _ => None,
+    };
+    LoadOutcome {
+        config: config.clone(),
+        commits,
+        total_commits: sum(|c| c.total),
+        errors: sum(|c| c.errors),
+        retries: sum(|c| c.retries),
+        unanswered: sum(|c| c.unanswered),
+        latency,
+        late,
+        thread_min: connected.iter().map(|c| c.commits).min().unwrap_or(0),
+        thread_max: connected.iter().map(|c| c.commits).max().unwrap_or(0),
+        connect_us,
+        connect_failures: (config.clients - connected.len()) as u64,
+        rejected,
+        reject_us,
+        cpu_us: cpu,
+        hot_sum: (config.workload == NetWorkload::N5)
+            .then(|| hot_sum(config.addr))
+            .flatten(),
+        little,
+    }
 }

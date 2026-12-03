@@ -643,7 +643,7 @@ const PRAGMAS: [&str; 6] = [
 /// make SQLite as durable as Oakdb if `durable` (design 0026 Q6), and
 /// SQLite's defaults if not. `synchronous` and `fullfsync` belong to the
 /// connection, so every connection sets them.
-fn connect(file: &Path, durable: bool) -> Connection {
+pub(crate) fn connect(file: &Path, durable: bool) -> Connection {
     let conn = Connection::open(file).expect("open SQLite");
     conn.busy_timeout(BUSY_TIMEOUT).expect("busy timeout");
     if durable {
