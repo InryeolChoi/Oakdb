@@ -40,5 +40,16 @@ harness = false
 name = "planted_bugs"
 required-features = ["planted-bugs"]
 
+# Group commit turned off for the benchmark (issue #30). Listed so that a
+# build without the feature shows these as skipped, not left out unseen
+# (PR #83 review S2).
+[[test]]
+name = "bench_knobs"
+required-features = ["bench-knobs"]
+
+[[test]]
+name = "blind_bench_knobs"
+required-features = ["bench-knobs"]
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }

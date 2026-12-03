@@ -24,6 +24,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo clippy -p oakdb --all-targets --features planted-bugs -- -D warnings
+      # The engine alone, without bench-knobs: in the workspace builds above
+      # oakdb-bench turns that feature on for every crate (PR #83 review S1).
+      - run: cargo clippy -p oakdb --all-targets -- -D warnings
       - run: cargo test --all
       # The history checker finds each bug planted in the engine (#29).
       - run: cargo test -p oakdb --features planted-bugs --test planted_bugs

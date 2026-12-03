@@ -360,6 +360,15 @@ def report(paths, svg):
     if loads:
         print(f"load average (1 min) during rounds: median {statistics.median(loads):.1f}, "
               f"min {min(loads):.1f}, max {max(loads):.1f}\n")
+    # A round with a busy timeout is a failed round (design 0026 Q16): it
+    # stays in the medians, not thrown away, and is named here so a reader
+    # sees it (PR #83 review P7).
+    failed = [r for r in rows if r.get("timeouts") not in (None, "", "0")]
+    print(f"rounds with a busy timeout (failed, kept in the medians): {len(failed)}")
+    for r in failed:
+        print(f"- {r['kind']} {r['label']} round {r['round']}: {r['system']} {r['workload']} "
+              f"{r['threads']} threads, {r['timeouts']} timeouts")
+    print()
     fmt0 = lambda v: f"{v:,.0f}"
     fmt1 = lambda v: f"{v:,.1f}"
     for workload in ["w1", "w2"]:
