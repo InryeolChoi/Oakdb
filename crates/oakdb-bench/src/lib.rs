@@ -10,6 +10,9 @@
 //! `docs/experiments/scripts/bench_concurrent.py` runs the rounds and does
 //! the statistics.
 
+pub mod net;
+pub mod sqlite_server;
+
 use std::fmt;
 use std::io;
 use std::path::Path;

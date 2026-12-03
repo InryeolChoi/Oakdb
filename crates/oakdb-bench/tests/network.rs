@@ -1,0 +1,338 @@
+//! The network benchmark measures what it says it does (issue #39, design
+//! 0029): short windows against servers in this process, so these run in
+//! CI in a few seconds. The numbers themselves are not checked; how they
+//! are counted is.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::SocketAddr;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
+
+use oakdb::Db;
+use oakdb_bench::net::{self, Histogram, LoadConfig, Mode, NetWorkload};
+use oakdb_bench::sqlite_server::{self, Setup, SqliteServer};
+use oakdb_server::protocol::code;
+use oakdb_server::server::{Config, Server};
+
+const PRELOAD: usize = 200;
+const HOT: usize = 16;
+
+/// An Oakdb server on a fresh database in `dir`, with the benchmark's rows
+/// put in, taking at most `max` connections.
+fn oak_server(dir: &std::path::Path, max: usize) -> SocketAddr {
+    let db = Db::open(dir).unwrap();
+    net::preload_oak(&db, PRELOAD, HOT);
+    let server = Server::bind(
+        db,
+        Config::default().with(|c| {
+            c.port = 0;
+            c.max_connections = max;
+        }),
+    )
+    .unwrap();
+    let addr = server.local_addr();
+    thread::spawn(move || server.run());
+    addr
+}
+
+fn sqlite(dir: &std::path::Path, setup: Setup) -> SocketAddr {
+    let server = SqliteServer::bind(&dir.join("db.sqlite"), setup, PRELOAD, HOT).unwrap();
+    let addr = server.local_addr();
+    thread::spawn(move || server.run());
+    addr
+}
+
+fn load(addr: SocketAddr, workload: NetWorkload, clients: usize) -> LoadConfig {
+    LoadConfig {
+        warmup: Duration::from_millis(30),
+        window: Duration::from_millis(300),
+        preload: PRELOAD,
+        hot: HOT,
+        ..LoadConfig::new(addr, workload, clients)
+    }
+}
+
+// ---- the histogram (design 0029 Q10) ----
+
+/// Values under 16 µs have a bucket each; above, a bucket is at most 1/16
+/// of its lower bound wide, so a quantile is off by at most about 6%.
+#[test]
+fn every_value_lands_in_a_bucket_no_wider_than_a_sixteenth() {
+    for v in (0..16).chain([16, 17, 31, 32, 100, 999, 4_096, 123_456, 9_999_999]) {
+        let b = Histogram::bucket_of(v);
+        let (lo, hi) = (Histogram::bucket_low(b), Histogram::bucket_low(b + 1));
+        assert!(lo <= v && v < hi, "{v} in [{lo}, {hi})");
+        if v < 16 {
+            assert_eq!((lo, hi), (v, v + 1));
+        } else {
+            assert!((hi - lo) * 16 <= lo, "{v}: [{lo}, {hi}) too wide");
+        }
+    }
+}
+
+/// The count is what was recorded, quantiles fall within a bucket of the
+/// truth, and the line form reads back the same.
+#[test]
+fn a_histogram_counts_reads_quantiles_and_round_trips() {
+    let mut h = Histogram::new();
+    for v in 1..=1000 {
+        h.record(v);
+    }
+    assert_eq!(h.count(), 1000);
+    let p50 = h.quantile(0.5);
+    let p99 = h.quantile(0.99);
+    assert!((470.0..=530.0).contains(&p50), "p50 {p50}");
+    assert!((930.0..=1050.0).contains(&p99), "p99 {p99}");
+    assert!((h.mean() - 500.5).abs() < 0.01);
+    let back = Histogram::decode(&h.encode()).unwrap();
+    assert_eq!(back, h);
+    let mut both = h.clone();
+    both.merge(&back);
+    assert_eq!(both.count(), 2000);
+    assert_eq!(Histogram::new().quantile(0.5), 0.0);
+}
+
+// ---- the load generator against Oakdb (Q3, Q4, Q7) ----
+
+/// Closed loop: only answers inside the window count, each counted answer
+/// is one latency sample, and Little's law holds roughly (Q4).
+#[test]
+fn closed_loop_counts_the_window_and_records_one_latency_per_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = oak_server(dir.path(), 64);
+    let out = net::run_load(&load(addr, NetWorkload::N1, 4));
+    assert!(out.commits > 0, "{out:?}");
+    assert_eq!(out.errors, 0, "{out:?}");
+    assert_eq!(out.unanswered, 0, "{out:?}");
+    assert!(out.total_commits >= out.commits, "{out:?}");
+    assert_eq!(out.latency.count(), out.commits, "{out:?}");
+    assert!(out.thread_min <= out.thread_max, "{out:?}");
+    let little = out.little.expect("closed loop computes Little's law");
+    assert!((0.7..1.3).contains(&little), "N / (X R) = {little}");
+    assert!(out.line().contains("commits="), "{}", out.line());
+}
+
+/// A window of no time gives no commits and no error (design 0029 Q15).
+#[test]
+fn a_window_of_no_time_gives_zero_throughput_not_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = oak_server(dir.path(), 64);
+    let config = LoadConfig {
+        window: Duration::ZERO,
+        ..load(addr, NetWorkload::N1, 2)
+    };
+    let out = net::run_load(&config);
+    assert_eq!(out.commits, 0, "{out:?}");
+    assert_eq!(out.per_second(), 0.0);
+    assert_eq!(out.errors, 0, "{out:?}");
+}
+
+/// Every workload runs against Oakdb without an error; the hot counters of
+/// N5 add up to the commits that succeeded, retries not counted (Q17).
+#[test]
+fn every_workload_runs_and_hot_counters_add_up_to_successful_commits() {
+    for workload in [
+        NetWorkload::N1,
+        NetWorkload::N2,
+        NetWorkload::N3,
+        NetWorkload::N4,
+        NetWorkload::N5,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let addr = oak_server(dir.path(), 64);
+        let out = net::run_load(&load(addr, workload, 6));
+        assert!(out.commits > 0, "{workload:?}: {out:?}");
+        assert_eq!(out.errors, 0, "{workload:?}: {out:?}");
+        if workload == NetWorkload::N5 {
+            assert_eq!(out.hot_sum, Some(out.total_commits), "{out:?}");
+        } else {
+            assert_eq!(out.hot_sum, None);
+        }
+    }
+}
+
+/// Open loop: about the asked rate gets through, and latency is taken from
+/// when each request was due (coordinated omission, Q4).
+#[test]
+fn open_loop_sends_at_the_rate_and_records_how_late_it_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = oak_server(dir.path(), 64);
+    let config = LoadConfig {
+        mode: Mode::Open { rate: 400.0 },
+        window: Duration::from_millis(500),
+        ..load(addr, NetWorkload::N2, 4)
+    };
+    let out = net::run_load(&config);
+    let rate = out.per_second();
+    assert!((280.0..=520.0).contains(&rate), "{rate}/s: {out:?}");
+    assert_eq!(out.late.count(), out.commits, "{out:?}");
+    assert!(out.little.is_none(), "Little's law is for the closed loop");
+}
+
+/// Past the limit: extra clients are turned away with 0x45 while the ones
+/// inside keep working (Q2).
+#[test]
+fn clients_past_the_limit_are_turned_away_and_the_rest_keep_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = oak_server(dir.path(), 4);
+    let config = LoadConfig {
+        extra_clients: 2,
+        ..load(addr, NetWorkload::N2, 4)
+    };
+    let out = net::run_load(&config);
+    assert!(out.rejected > 0, "{out:?}");
+    assert!(out.commits > 0, "{out:?}");
+    assert_eq!(out.errors, 0, "{out:?}");
+}
+
+/// Connecting one after another: each connection is one sample (Q1).
+#[test]
+fn connect_mode_times_one_connection_after_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = oak_server(dir.path(), 64);
+    let config = LoadConfig {
+        mode: Mode::Connect,
+        ..load(addr, NetWorkload::N2, 1)
+    };
+    let out = net::run_load(&config);
+    assert!(out.commits > 0, "{out:?}");
+    assert_eq!(out.latency.count(), out.commits);
+    assert_eq!(out.errors, 0, "{out:?}");
+}
+
+/// When the server goes away mid-window the load generator ends and counts
+/// the requests left without an answer instead of hanging (Q15 (나)).
+#[test]
+fn a_server_that_goes_away_leaves_unanswered_requests_not_a_hang() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path()).unwrap();
+    net::preload_oak(&db, PRELOAD, HOT);
+    let server = Server::bind(db, Config::default().with(|c| c.port = 0)).unwrap();
+    let addr = server.local_addr();
+    let handle = server.shutdown_handle();
+    thread::spawn(move || server.run());
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(150));
+        handle.shutdown();
+    });
+    let out = net::run_load(&LoadConfig {
+        window: Duration::from_secs(2),
+        ..load(addr, NetWorkload::N1, 3)
+    });
+    assert!(out.unanswered > 0 || out.errors > 0, "{out:?}");
+}
+
+// ---- SQLite behind the same protocol (Q9, G1) ----
+
+/// SQLite's plain BEGIN is deferred; the server runs BEGIN IMMEDIATE
+/// instead, whatever the spelling (design 0029 G1).
+#[test]
+fn begin_is_run_as_begin_immediate() {
+    for sql in [
+        "BEGIN",
+        "begin;",
+        " Begin Transaction ",
+        "BEGIN TRANSACTION;",
+    ] {
+        assert_eq!(sqlite_server::rewrite(sql), "BEGIN IMMEDIATE", "{sql:?}");
+    }
+    assert_eq!(sqlite_server::rewrite("COMMIT"), "COMMIT");
+    assert_eq!(
+        sqlite_server::rewrite("SELECT v FROM t WHERE id = 1"),
+        "SELECT v FROM t WHERE id = 1"
+    );
+}
+
+/// A busy database is a conflict (0x20), so the clients retry it as they
+/// do Oakdb's; a duplicate key is 0x08 (G1).
+#[test]
+fn sqlite_errors_map_to_the_protocol_codes() {
+    let busy =
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None);
+    assert_eq!(sqlite_server::error_code(&busy), code::CONFLICT);
+    let dup = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY),
+        None,
+    );
+    assert_eq!(sqlite_server::error_code(&dup), code::DUPLICATE_KEY);
+}
+
+/// Both setups serve every workload without an error; with one shared
+/// connection (S2) a transaction keeps the connection to itself.
+#[test]
+fn sqlite_serves_every_workload_in_both_setups() {
+    for setup in [Setup::S1, Setup::S2] {
+        for workload in [
+            NetWorkload::N1,
+            NetWorkload::N2,
+            NetWorkload::N4,
+            NetWorkload::N5,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let addr = sqlite(dir.path(), setup);
+            let out = net::run_load(&load(addr, workload, 4));
+            assert!(out.commits > 0, "{setup:?} {workload:?}: {out:?}");
+            assert_eq!(out.errors, 0, "{setup:?} {workload:?}: {out:?}");
+            if workload == NetWorkload::N5 {
+                assert_eq!(out.hot_sum, Some(out.total_commits), "{out:?}");
+            }
+        }
+    }
+}
+
+// ---- the server binary (Q5, F2, F3) ----
+
+/// `net_server` prints its port, answers `stats` with the engine's counts,
+/// and on `stop` prints a last line and ends cleanly.
+#[test]
+fn the_server_binary_reports_its_port_and_stats_and_stops_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_net_server"))
+        .args([
+            "--fs",
+            "nosync",
+            "--port",
+            "0",
+            "--preload",
+            "100",
+            "--data",
+        ])
+        .arg(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let port: u16 = line
+        .trim()
+        .strip_prefix("port=")
+        .unwrap_or_else(|| panic!("{line:?}"))
+        .parse()
+        .unwrap();
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let config = LoadConfig {
+        preload: 100,
+        ..load(addr, NetWorkload::N1, 2)
+    };
+    let done = net::run_load(&config);
+    assert!(done.commits > 0, "{done:?}");
+    writeln!(stdin, "stats").unwrap();
+    line.clear();
+    out.read_line(&mut line).unwrap();
+    assert!(
+        line.starts_with("stats ") && line.contains("commits="),
+        "{line:?}"
+    );
+    writeln!(stdin, "stop").unwrap();
+    line.clear();
+    out.read_line(&mut line).unwrap();
+    assert!(
+        line.starts_with("stopped ") && line.contains("clean=true"),
+        "{line:?}"
+    );
+    assert!(child.wait().unwrap().success());
+}

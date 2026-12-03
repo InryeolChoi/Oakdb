@@ -472,7 +472,9 @@ dependencies = [
 name = "oakdb-bench"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "oakdb",
+ "oakdb-server",
  "oakdb-sql",
  "rusqlite",
  "tempfile",
