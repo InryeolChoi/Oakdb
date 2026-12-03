@@ -260,7 +260,8 @@ fn type_errors_fail_before_any_row_is_read() {
         ),
         (
             "UPDATE t SET id = NULL",
-            |e| matches!(e, SqlError::TypeMismatch { column, found: None, .. } if column == "id"),
+            // Issue #34 (design 0027 E3): NullKey, was TypeMismatch { found: None }.
+            |e| matches!(e, SqlError::NullKey { column } if column == "id"),
         ),
         (
             "UPDATE t SET nope = 1",
@@ -308,7 +309,8 @@ fn a_null_primary_key_found_on_a_row_fails_and_changes_nothing() {
     let before = all(&db);
     assert!(matches!(
         fail(&db, "UPDATE t SET id = n"),
-        SqlError::TypeMismatch { ref column, found: None, .. } if column == "id"
+        // Issue #34 (design 0027 E3): NullKey, was TypeMismatch { found: None }.
+        SqlError::NullKey { ref column } if column == "id"
     ));
     assert_eq!(all(&db), before);
     // NULL in another column is fine.
@@ -349,7 +351,8 @@ fn forms_oakdb_does_not_support_say_so() {
         "UPDATE t SET n = 1 FROM t",
         "UPDATE t SET n = 1 RETURNING n",
         "UPDATE t SET n = 1 WHERE id = 1 ORDER BY id",
-        "DELETE t WHERE id = 1",
+        // `DELETE t WHERE id = 1` moved to the syntax errors: design 0027
+        // E10 (PR #85 blind test F1) supersedes design 0022 here.
         "DELETE FROM t LIMIT 1",
         "DELETE FROM t WHERE id = 1 RETURNING id",
         "UPDATE t SET n = 1; DELETE FROM t",
@@ -374,6 +377,7 @@ fn broken_statements_are_syntax_errors() {
         "DELETE",
         "DELETE FROM",
         "DELETE FROM t WHERE",
+        "DELETE t WHERE id = 1",
         "UPDATE t SET set = 1",
     ] {
         assert!(

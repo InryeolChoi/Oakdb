@@ -198,8 +198,11 @@ fn a_failed_statement_inside_a_transaction_keeps_it_open() {
         code::DUPLICATE_KEY
     );
     assert!(a.in_transaction());
-    // A COMMIT the parser refuses is not a COMMIT: still open.
-    assert_eq!(server_error(a.query("COMMIT now")), code::UNSUPPORTED);
+    // A COMMIT the parser refuses is not a COMMIT: still open. `now`
+    // starts nothing SQL has after COMMIT, so it is a syntax error (design
+    // 0027 E10; it was unsupported before PR #85's blind test F1).
+    assert_eq!(server_error(a.query("COMMIT now")), code::SYNTAX);
+    assert_eq!(server_error(a.query("COMMIT AND CHAIN")), code::UNSUPPORTED);
     assert!(a.in_transaction());
     ok(&mut a, "COMMIT");
     assert_eq!(rows(&mut a), vec![(1, 1)]);

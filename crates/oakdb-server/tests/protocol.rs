@@ -304,6 +304,115 @@ fn both_kinds_of_conflict_carry_the_conflict_code() {
     );
 }
 
+/// Design 0027 E8, E13: what each known kind of error maps to. No known
+/// kind gets 0x1F, the code for "a statement error this build has no code
+/// for", except `NeedsSession`: a lone statement's session-only error,
+/// which the server never sends since it runs every connection as a
+/// session (issue #37, design 0025 Q2, keeps it a plain statement error).
+#[test]
+fn every_known_kind_has_its_own_code() {
+    use oakdb_sql::{every_kind, TransactionError};
+    let mut seen = std::collections::BTreeMap::new();
+    for e in every_kind() {
+        let c = error_code(&e);
+        let expected = match &e {
+            SqlError::Syntax { .. } => code::SYNTAX,
+            SqlError::Unsupported(_) => code::UNSUPPORTED,
+            SqlError::NoSuchTable(_) => code::NO_SUCH_TABLE,
+            SqlError::NoSuchColumn { .. } => code::NO_SUCH_COLUMN,
+            SqlError::TableExists(_) => code::TABLE_EXISTS,
+            SqlError::DuplicateColumn(_) => code::DUPLICATE_COLUMN,
+            SqlError::ValueCount { .. } => code::VALUE_COUNT,
+            SqlError::DuplicateKey { .. } => code::DUPLICATE_KEY,
+            SqlError::TypeMismatch { .. } | SqlError::Type(_) => code::TYPE_MISMATCH,
+            SqlError::Arithmetic(_) => code::ARITHMETIC,
+            SqlError::NullKey { .. } => code::NULL_KEY,
+            SqlError::Corrupt(_) => code::SQL_CORRUPT,
+            SqlError::Transaction(TransactionError::AlreadyBegun | TransactionError::NotBegun) => {
+                code::TRANSACTION_STATE
+            }
+            // The one known kind left at 0x1F.
+            SqlError::Transaction(TransactionError::NeedsSession) => code::OTHER_STATEMENT,
+            SqlError::TransactionConflict(_) => code::CONFLICT,
+            SqlError::Engine(engine) => match engine {
+                oakdb::Error::Conflict { .. } => code::CONFLICT,
+                oakdb::Error::KeyTooLarge { .. } => code::KEY_TOO_LARGE,
+                oakdb::Error::ValueTooLarge { .. } => code::VALUE_TOO_LARGE,
+                oakdb::Error::Corrupt(_) => code::CORRUPT,
+                oakdb::Error::Io(_) => code::IO,
+                oakdb::Error::OutcomeUnknown(_) => code::OUTCOME_UNKNOWN,
+                oakdb::Error::Stopped(_) => code::STOPPED,
+                _ => code::OTHER_ENGINE,
+            },
+            other => panic!("every_kind holds a kind this test does not know: {other:?}"),
+        };
+        assert_eq!(c, expected, "{e:?}");
+        if !matches!(e, SqlError::Transaction(TransactionError::NeedsSession)) {
+            assert_ne!(c, code::OTHER_STATEMENT, "{e:?} falls to 0x1F");
+        }
+        // Statement errors are 0x01-0x1F, engine errors 0x20-0x3F, and
+        // none of them closes the connection.
+        let statement = !matches!(e, SqlError::Engine(_) | SqlError::TransactionConflict(_));
+        let range = if statement { 0x01..=0x1f } else { 0x20..=0x3f };
+        assert!(range.contains(&c), "{e:?}: 0x{c:02x}");
+        assert!(!closes(c), "{e:?}");
+        seen.entry(c)
+            .or_insert_with(Vec::new)
+            .push(format!("{e:?}"));
+    }
+    // The new codes are their own.
+    for c in [
+        code::TYPE_MISMATCH,
+        code::TRANSACTION_STATE,
+        code::ARITHMETIC,
+        code::NULL_KEY,
+    ] {
+        assert!(seen.contains_key(&c), "0x{c:02x}");
+    }
+}
+
+/// The codes this build defines are all different.
+#[test]
+fn no_two_codes_share_a_number() {
+    let codes = [
+        code::SYNTAX,
+        code::UNSUPPORTED,
+        code::NO_SUCH_TABLE,
+        code::NO_SUCH_COLUMN,
+        code::TABLE_EXISTS,
+        code::DUPLICATE_COLUMN,
+        code::VALUE_COUNT,
+        code::DUPLICATE_KEY,
+        code::TYPE_MISMATCH,
+        code::SQL_CORRUPT,
+        code::TRANSACTION_STATE,
+        code::ARITHMETIC,
+        code::NULL_KEY,
+        code::OTHER_STATEMENT,
+        code::CONFLICT,
+        code::KEY_TOO_LARGE,
+        code::VALUE_TOO_LARGE,
+        code::CORRUPT,
+        code::IO,
+        code::OUTCOME_UNKNOWN,
+        code::STOPPED,
+        code::OTHER_ENGINE,
+        code::MALFORMED,
+        code::FRAME_TOO_LARGE,
+        code::HANDSHAKE,
+        code::NOT_UTF8,
+        code::RESULT_TOO_LARGE,
+        code::TOO_MANY_CONNECTIONS,
+        code::NOT_ALLOWED,
+        code::IDLE_IN_TRANSACTION,
+        code::IDLE,
+        code::SHUTTING_DOWN,
+        code::INTERNAL,
+    ];
+    let distinct: std::collections::HashSet<u8> = codes.iter().copied().collect();
+    assert_eq!(distinct.len(), codes.len());
+}
+
 /// BEGIN twice, or COMMIT or ROLLBACK with nothing open, has a code of its
 /// own (issue #37, design 0025 Q2); the session-only error a lone
 /// statement gives stays a plain statement error.
@@ -320,4 +429,49 @@ fn transaction_state_errors_carry_0x0b() {
         error_code(&SqlError::Transaction(TransactionError::NeedsSession)),
         code::OTHER_STATEMENT
     );
+}
+
+/// Each code's number, written out, as docs/protocol.md section 6 has it:
+/// the codes are a byte promise, so renumbering a constant must fail a
+/// test even where every other test compares by name (PR #85 review M15).
+#[test]
+fn each_code_has_its_documented_number() {
+    let documented: &[(u8, u8, &str)] = &[
+        (code::SYNTAX, 0x01, "SYNTAX"),
+        (code::UNSUPPORTED, 0x02, "UNSUPPORTED"),
+        (code::NO_SUCH_TABLE, 0x03, "NO_SUCH_TABLE"),
+        (code::NO_SUCH_COLUMN, 0x04, "NO_SUCH_COLUMN"),
+        (code::TABLE_EXISTS, 0x05, "TABLE_EXISTS"),
+        (code::DUPLICATE_COLUMN, 0x06, "DUPLICATE_COLUMN"),
+        (code::VALUE_COUNT, 0x07, "VALUE_COUNT"),
+        (code::DUPLICATE_KEY, 0x08, "DUPLICATE_KEY"),
+        (code::TYPE_MISMATCH, 0x09, "TYPE_MISMATCH"),
+        (code::SQL_CORRUPT, 0x0a, "SQL_CORRUPT"),
+        (code::TRANSACTION_STATE, 0x0b, "TRANSACTION_STATE"),
+        (code::ARITHMETIC, 0x0c, "ARITHMETIC"),
+        (code::NULL_KEY, 0x0d, "NULL_KEY"),
+        (code::OTHER_STATEMENT, 0x1f, "OTHER_STATEMENT"),
+        (code::CONFLICT, 0x20, "CONFLICT"),
+        (code::KEY_TOO_LARGE, 0x21, "KEY_TOO_LARGE"),
+        (code::VALUE_TOO_LARGE, 0x22, "VALUE_TOO_LARGE"),
+        (code::CORRUPT, 0x23, "CORRUPT"),
+        (code::IO, 0x24, "IO"),
+        (code::OUTCOME_UNKNOWN, 0x25, "OUTCOME_UNKNOWN"),
+        (code::STOPPED, 0x26, "STOPPED"),
+        (code::OTHER_ENGINE, 0x3f, "OTHER_ENGINE"),
+        (code::MALFORMED, 0x40, "MALFORMED"),
+        (code::FRAME_TOO_LARGE, 0x41, "FRAME_TOO_LARGE"),
+        (code::HANDSHAKE, 0x42, "HANDSHAKE"),
+        (code::NOT_UTF8, 0x43, "NOT_UTF8"),
+        (code::RESULT_TOO_LARGE, 0x44, "RESULT_TOO_LARGE"),
+        (code::TOO_MANY_CONNECTIONS, 0x45, "TOO_MANY_CONNECTIONS"),
+        (code::NOT_ALLOWED, 0x46, "NOT_ALLOWED"),
+        (code::IDLE_IN_TRANSACTION, 0x47, "IDLE_IN_TRANSACTION"),
+        (code::IDLE, 0x48, "IDLE"),
+        (code::SHUTTING_DOWN, 0x49, "SHUTTING_DOWN"),
+        (code::INTERNAL, 0x7f, "INTERNAL"),
+    ];
+    for &(constant, number, name) in documented {
+        assert_eq!(constant, number, "code::{name}");
+    }
 }

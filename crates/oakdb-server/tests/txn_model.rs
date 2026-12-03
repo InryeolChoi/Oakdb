@@ -211,7 +211,7 @@ fn run_statement(table: &Table, statement: &Op) -> Result<(Table, Vec<i64>, u64)
             for (id, n) in next.range_mut(*from..=*to) {
                 ids.push(*id);
                 if let Some(value) = n {
-                    *value = value.checked_add(*add).ok_or(code::OTHER_STATEMENT)?;
+                    *value = value.checked_add(*add).ok_or(code::ARITHMETIC)?;
                 }
             }
             let count = ids.len() as u64;
