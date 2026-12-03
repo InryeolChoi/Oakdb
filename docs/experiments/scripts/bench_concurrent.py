@@ -275,7 +275,11 @@ LABELS = {"oak": "Oakdb (group commit)", "oak-off": "Oakdb (batch of 1)",
           "sqlite-s3": "SQLite S3 defaults (not as durable)"}
 
 
-def svg_lines(pts, title, ylabel, path):
+def svg_lines(pts, title, ylabel, path, xlabel="threads", styles=None):
+    """Lines of median and 95% CI per system. `styles` is (order, colors,
+    labels, dashed), this script's by default; `bench_network.py` passes
+    its own."""
+    order, colors, labels, dashed = styles or (ORDER, COLORS, LABELS, DASHED)
     w, h, left, right, top, bottom = 760, 460, 70, 230, 40, 50
     xs = sorted({t for s in pts for t in pts[s]})
     ys = [v for s in pts for t in pts[s] for v in pts[s][t] if v > 0]
@@ -294,13 +298,13 @@ def svg_lines(pts, title, ylabel, path):
         x = px(t)
         out.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{top}" y2="{h - bottom}" stroke="#eee"/>')
         out.append(f'<text x="{x:.1f}" y="{h - bottom + 18}" text-anchor="middle">{t}</text>')
-    out.append(f'<text x="{(left + w - right) / 2}" y="{h - 10}" text-anchor="middle">threads</text>')
+    out.append(f'<text x="{(left + w - right) / 2}" y="{h - 10}" text-anchor="middle">{xlabel}</text>')
     out.append(f'<text x="16" y="{(top + h - bottom) / 2}" transform="rotate(-90 16 {(top + h - bottom) / 2})" '
                f'text-anchor="middle">{ylabel}</text>')
     rng = random.Random(1)
     legend_y = top + 10
-    for s in [s for s in ORDER if s in pts]:
-        color, dash = COLORS[s], ' stroke-dasharray="6 4"' if s in DASHED else ""
+    for s in [s for s in order if s in pts]:
+        color, dash = colors[s], ' stroke-dasharray="6 4"' if s in dashed else ""
         coords = []
         for t in sorted(pts[s]):
             m, lo, hi = median_ci(pts[s][t], rng)
@@ -311,7 +315,7 @@ def svg_lines(pts, title, ylabel, path):
         out.append(f'<polyline points="{" ".join(coords)}" fill="none" stroke="{color}" stroke-width="2"{dash}/>')
         out.append(f'<line x1="{w - right + 12}" x2="{w - right + 36}" y1="{legend_y}" y2="{legend_y}" '
                    f'stroke="{color}" stroke-width="2"{dash}/>')
-        out.append(f'<text x="{w - right + 42}" y="{legend_y + 4}" font-size="11">{LABELS[s]}</text>')
+        out.append(f'<text x="{w - right + 42}" y="{legend_y + 4}" font-size="11">{labels[s]}</text>')
         legend_y += 20
     out.append("</svg>")
     with open(path, "w") as f:

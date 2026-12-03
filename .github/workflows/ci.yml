@@ -30,6 +30,11 @@ jobs:
       - run: cargo test --all
       # The history checker finds each bug planted in the engine (#29).
       - run: cargo test -p oakdb --features planted-bugs --test planted_bugs
+      # The network benchmark runs once, small: a server, 4 clients, a
+      # 0.2 s window, one line (#39, design 0029 C7). Numbers not checked.
+      - run: python3 docs/experiments/scripts/bench_network.py smoke
+        env:
+          BENCH_PROFILE: debug
 
   # Every order the commit queue's threads can take, in a small model:
   # 2 clients, at most 2 preemptions (design 0024 V10). The larger model

@@ -11,6 +11,8 @@ publish = false
 [dependencies]
 oakdb = { path = "../oakdb", features = ["bench-knobs"] }
 oakdb-sql = { path = "../oakdb-sql" }
+oakdb-server = { path = "../oakdb-server" }
+libc = "0.2"
 # The same SQLite on both OSes, built from its C source (design 0026 Q6):
 # the system's differs in version and build options.
 rusqlite = { version = "0.42.0", features = ["bundled"] }
