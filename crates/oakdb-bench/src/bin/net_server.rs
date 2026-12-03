@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! cargo run --release -p oakdb-bench --bin net_server -- \
-//!     [--system oak|sqlite-s1|sqlite-s2] [--fs disk|nosync] [--port 0] \
+//!     [--server threads] [--system oak|sqlite-s1|sqlite-s2] [--fs disk|nosync] [--port 0] \
 //!     [--max-connections 512] [--preload 10000] [--hot 16] [--data <dir>]
 //! ```
 //!
@@ -54,6 +54,12 @@ fn parse() -> Result<Args, String> {
         let mut value = || it.next().ok_or(format!("{flag} needs a value"));
         let number = |v: String| v.parse::<usize>().map_err(|e| format!("{v}: {e}"));
         match flag.as_str() {
+            // How the server runs connections: one thread each. Ticket 28
+            // adds another to compare against (design 0029 Q12).
+            "--server" => match value()?.as_str() {
+                "threads" => {}
+                other => return Err(format!("unknown --server {other}")),
+            },
             "--system" => a.system = value()?,
             "--fs" => a.fs = value()?,
             "--port" => a.port = number(value()?)? as u16,

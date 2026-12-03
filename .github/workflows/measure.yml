@@ -10,6 +10,7 @@ on:
       - crates/oakdb/examples/ab_commit_sync.rs
       - crates/oakdb-bench/**
       - docs/experiments/scripts/bench_concurrent.py
+      - docs/experiments/scripts/bench_network.py
       - .github/workflows/measure.yml
 
 jobs:
@@ -76,9 +77,33 @@ jobs:
             echo "## Concurrent writes (3 rounds, 3 s windows)"
             python3 docs/experiments/scripts/bench_concurrent.py report concurrent.csv
           } | tee -a "$GITHUB_STEP_SUMMARY" measure.txt
+      # Requests a second over the loopback, 1 to 64 clients, Oakdb's server
+      # against SQLite behind the same protocol (issue #39, benchmark 0013):
+      # a record of the runner and the direction of H2 and H4 only. The
+      # claims are judged on a Mac (design 0029 Q8).
+      - name: Network clients
+        run: |
+          python3 docs/experiments/scripts/bench_network.py curve network.csv 3 quick --force
+          {
+            echo "## Network clients (3 rounds, 5 s windows)"
+            python3 docs/experiments/scripts/bench_network.py report network.csv
+          } | tee -a "$GITHUB_STEP_SUMMARY" measure.txt
+      # The same with 125 µs each way on the loopback, a round trip of
+      # 0.25 ms as in a data centre (design 0029 Q8). Linux only: tc netem.
+      - name: Network clients with a delay
+        if: runner.os == 'Linux'
+        run: |
+          sudo tc qdisc add dev lo root netem delay 125us
+          python3 docs/experiments/scripts/bench_network.py curve network-netem.csv 3 netem --force
+          sudo tc qdisc del dev lo root
+          {
+            echo "## Network clients, loopback with 0.25 ms round trips (3 rounds)"
+            python3 docs/experiments/scripts/bench_network.py report network-netem.csv
+          } | tee -a "$GITHUB_STEP_SUMMARY" measure.txt
       - uses: actions/upload-artifact@v4
         with:
           name: measure-${{ matrix.os }}
           path: |
             measure.txt
             concurrent.csv
+            network*.csv
