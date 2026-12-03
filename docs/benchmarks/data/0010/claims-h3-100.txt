@@ -1,0 +1,2 @@
+H3 oak/oak-off 1     A    356.0/s  B    358.8/s  B/A 1.008 [0.961, 1.048]  U=4774 z=-0.55 p=5.80e-01  does not hold
+A/A oak 1            A    364.8/s  B    367.5/s  B/A 1.007 [0.950, 1.066]  U=4857 z=-0.35 p=7.27e-01  control ok
