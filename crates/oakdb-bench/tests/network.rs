@@ -339,7 +339,7 @@ fn the_server_binary_reports_its_port_and_stats_and_stops_on_request() {
 
 /// A connection the server's backlog dropped is tried again, as a real
 /// client would, and counted: macOS keeps 128 waiting connections, so 512
-/// clients connecting at once lose some (design 0029 Q1).
+/// clients connecting at once can lose some (design 0029 Q1).
 #[test]
 fn a_connection_that_fails_is_tried_again_and_counted() {
     let port = std::net::TcpListener::bind("127.0.0.1:0")

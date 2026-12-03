@@ -494,8 +494,11 @@ pub struct LoadOutcome {
     /// From starting to connect until every client had said HELLO: a burst
     /// of `clients` connections at once (design 0029 Q1).
     pub connect_us: u64,
-    /// Clients that could not connect.
+    /// Clients that could not connect, after trying again.
     pub connect_failures: u64,
+    /// Connections tried again after a failure: macOS keeps 128 waiting
+    /// connections, so a burst of more can lose some (design 0029 Q1).
+    pub connect_retries: u64,
     /// Extra clients' attempts turned away with 0x45.
     pub rejected: u64,
     /// Time from connecting to the 0x45, all rejections together, in µs.
@@ -536,7 +539,7 @@ impl LoadOutcome {
             "clients={} workload={} mode={} rate={rate} extra={} window_s={:.3} commits={} \
              total_commits={} per_second={:.1} errors={} retries={} unanswered={} p50_us={:.1} \
              p99_us={:.1} p999_us={p999} mean_us={:.1} thread_min={} thread_max={} \
-             connect_us={} connect_failures={} rejected={} reject_us={} late_p99_us={:.1} \
+             connect_us={} connect_failures={} connect_retries={} rejected={} reject_us={} late_p99_us={:.1} \
              little={} load_cpu_us={} hot_sum={} hist={} late_hist={}",
             c.clients,
             c.workload.name(),
@@ -556,6 +559,7 @@ impl LoadOutcome {
             self.thread_max,
             self.connect_us,
             self.connect_failures,
+            self.connect_retries,
             self.rejected,
             self.reject_us,
             self.late.quantile(0.99),
@@ -582,6 +586,7 @@ struct Counted {
     latency: Histogram,
     late: Histogram,
     connected: bool,
+    connect_retries: u64,
 }
 
 /// When the window opens and closes, set once every client is connected.
@@ -625,9 +630,25 @@ pub fn cpu_us() -> u64 {
 /// Connects to `addr`, trying again on a failure for up to about 2 s, and
 /// says how many times it tried again.
 pub fn connect_retrying(addr: SocketAddr) -> (Result<Client, ClientError>, u64) {
-    let _ = addr;
-    todo!()
+    let mut retries = 0;
+    loop {
+        match Client::connect(addr) {
+            // Let in, or turned away by the server: trying again changes
+            // nothing.
+            r @ (Ok(_) | Err(ClientError::Server { .. })) => return (r, retries),
+            Err(e) if retries >= CONNECT_TRIES => return (Err(e), retries),
+            Err(_) => {
+                retries += 1;
+                thread::sleep(CONNECT_PAUSE);
+            }
+        }
+    }
 }
+
+/// How many times a client tries a connection again, and how long it waits
+/// between: about 2 s in all.
+const CONNECT_TRIES: u64 = 100;
+const CONNECT_PAUSE: Duration = Duration::from_millis(20);
 
 /// One client: connects, waits for the others, then works until `stop`.
 fn client(
@@ -639,7 +660,8 @@ fn client(
     stop: &AtomicBool,
 ) -> Counted {
     let mut counted = Counted::default();
-    let connected = Client::connect(config.addr);
+    let (connected, retries) = connect_retrying(config.addr);
+    counted.connect_retries = retries;
     ready.wait();
     go.wait();
     let w = *window
@@ -858,6 +880,7 @@ pub fn run_load(config: &LoadConfig) -> LoadOutcome {
         thread_max: connected.iter().map(|c| c.commits).max().unwrap_or(0),
         connect_us,
         connect_failures: (config.clients - connected.len()) as u64,
+        connect_retries: sum(|c| c.connect_retries),
         rejected,
         reject_us,
         cpu_us: cpu,

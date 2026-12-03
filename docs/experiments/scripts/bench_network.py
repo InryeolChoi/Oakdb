@@ -7,6 +7,7 @@ Run from the repository root, with nothing else running (design 0029 G3):
 
     python3 docs/experiments/scripts/bench_network.py curve  <csv> [rounds] [plan] [--force]
     python3 docs/experiments/scripts/bench_network.py open   <csv> [rounds] [--force]
+    python3 docs/experiments/scripts/bench_network.py costs  <csv> [rounds] [--force]
     python3 docs/experiments/scripts/bench_network.py claims <csv> [rounds] [--force]
     python3 docs/experiments/scripts/bench_network.py report <csv>... [--svg <prefix>]
     python3 docs/experiments/scripts/bench_network.py smoke
@@ -15,7 +16,9 @@ Run from the repository root, with nothing else running (design 0029 G3):
 CI runners, or `netem` for the Linux loopback with a delay) `rounds` times
 (10), the settings of a point taking turns in an order that flips every
 round. `open` runs 64 clients in the open loop at 50, 80 and 95% of the
-closed loop's best N1 rate in the CSV (design 0029 Q4). `claims` runs the
+closed loop's best N1 rate in the CSV (design 0029 Q4). `costs` reads the
+server's memory, threads and descriptors with 0 to 512 idle clients and
+times connecting one after another (5 rounds, Q1). `claims` runs the
 hypotheses written down before measuring (design 0029 Q11) with their A/A
 controls in ABBA order (30 rounds) and prints the verdicts. `report`
 prints Markdown tables and, with --svg, draws the charts. `smoke` is the
@@ -98,9 +101,10 @@ CLAIMS = [
 FIELDS = ["kind", "label", "round", "server", "system", "fs", "workload", "clients", "mode", "rate",
           "extra", "window_s", "commits", "total_commits", "per_second", "errors", "retries",
           "unanswered", "p50_us", "p99_us", "p999_us", "mean_us", "thread_min", "thread_max",
-          "connect_us", "connect_failures", "rejected", "reject_us", "late_p99_us", "little",
+          "connect_us", "connect_failures", "connect_retries", "rejected", "reject_us", "late_p99_us", "little",
           "load_cpu_us", "hot_sum", "engine_commits", "batches", "wal_syncs", "conflicts", "largest_batch",
-          "batch_sizes", "server_cpu_us", "server_rss_kb", "load1", "hist", "late_hist"]
+          "batch_sizes", "server_cpu_us", "server_rss_kb", "server_rss_kb_mid", "server_threads_mid",
+          "server_fds_mid", "load1", "hist", "late_hist"]
 
 
 def build():
@@ -128,8 +132,26 @@ def rss_kb(pid):
     return out.stdout.strip()
 
 
-def once(setting, workload, clients, seed, mode="closed", rate=None, extra=0):
-    """One round: a fresh server, one load run, the server's counts."""
+def threads(pid):
+    if sys.platform == "darwin":
+        out = subprocess.run(["ps", "-M", "-p", str(pid)], capture_output=True, text=True)
+        return str(max(len(out.stdout.splitlines()) - 1, 0))
+    out = subprocess.run(["ps", "-o", "nlwp=", "-p", str(pid)], capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def fds(pid):
+    if os.path.isdir(f"/proc/{pid}/fd"):
+        return str(len(os.listdir(f"/proc/{pid}/fd")))
+    out = subprocess.run(["lsof", "-p", str(pid)], capture_output=True, text=True)
+    return str(max(len(out.stdout.splitlines()) - 1, 0))
+
+
+def once(setting, workload, clients, seed, mode="closed", rate=None, extra=0, hold=None):
+    """One round: a fresh server, one load run, the server's counts. Halfway
+    through the window (or the idle hold) the server's memory, threads and
+    file descriptors are read, with every client connected (design 0029
+    Q1, C5)."""
     if setting == "k1":
         return k1(seed)
     system, fs = ("oak", "nosync") if setting == "oak-nosync" else (setting, "disk")
@@ -145,8 +167,24 @@ def once(setting, workload, clients, seed, mode="closed", rate=None, extra=0):
                     PRELOAD, "--hot", HOT, "--extra", str(extra), "--seed", str(seed)]
             if rate:
                 args += ["--rate", f"{rate:.1f}"]
-            load = subprocess.run(args, capture_output=True, text=True, check=True)
-            row = dict(f.split("=", 1) for f in load.stdout.split())
+            if hold:
+                args += ["--hold", str(hold)]
+            load = subprocess.Popen(args, stdout=subprocess.PIPE, text=True)
+            # Connecting takes a moment too; halfway is well inside. Idle
+            # clients: until each has its thread on the server, or the hold
+            # is nearly over.
+            started = time.monotonic()
+            time.sleep(float(WARMUP) + (hold or float(WINDOW)) / 2)
+            while hold and int(threads(server.pid) or 0) < clients + IDLE_THREADS \
+                    and time.monotonic() - started < float(WARMUP) + hold * 0.8:
+                time.sleep(0.1)
+            mid = {"server_rss_kb_mid": rss_kb(server.pid), "server_threads_mid": threads(server.pid),
+                   "server_fds_mid": fds(server.pid)}
+            out, _ = load.communicate()
+            if load.returncode:
+                raise subprocess.CalledProcessError(load.returncode, args, out)
+            row = dict(f.split("=", 1) for f in out.split())
+            row.update(mid)
             row["server_rss_kb"] = rss_kb(server.pid)
             server.stdin.write("stats\n")
             server.stdin.flush()
@@ -230,6 +268,28 @@ def open_loop(path, rounds):
                 show(row, r)
 
 
+IDLE = [0, 1, 64, 256, 512]
+# The server's threads with no client: main, accept, commit, signal, stdin.
+IDLE_THREADS = 5
+
+
+def costs(path, rounds):
+    """What a connection costs (design 0029 Q1, C5): the server's memory,
+    threads and descriptors with N clients connected and doing nothing,
+    and connecting one after another."""
+    build()
+    out = Writer(path)
+    for r in range(rounds):
+        for clients in IDLE if r % 2 == 0 else list(reversed(IDLE)):
+            row = once("oak", "n2", clients, seed=r + 1, mode="idle", hold=3)
+            out.write("idle", "costs", r, row)
+            print(f"idle {clients:>4} rss {row['server_rss_kb_mid']} kB threads {row['server_threads_mid']} "
+                  f"fds {row['server_fds_mid']}", flush=True)
+        row = once("oak", "n2", 1, seed=r + 1, mode="connect")
+        out.write("connect", "costs", r, row)
+        show(row, r)
+
+
 def verdict(rule, lo, hi, p):
     if rule == "greater":
         return "holds" if lo > 1 and p < 0.05 else "does not hold"
@@ -275,6 +335,33 @@ def smoke():
 
 
 # ---- report ----
+
+def bc_hist(rows):
+    """p50 and p99 in µs of the merged latency histograms of `rows`."""
+    counts, n = {}, 0
+    for r in rows:
+        _, buckets = r["hist"].split(";", 1)
+        for cell in filter(None, buckets.split(",")):
+            b, c = map(int, cell.split(":"))
+            counts[b] = counts.get(b, 0) + c
+            n += c
+    out, seen = {}, 0
+    for b in sorted(counts):
+        seen += counts[b]
+        lo, hi = bucket_low(b), bucket_low(b + 1)
+        for q in ("p50", "p99"):
+            if q not in out and seen >= n * (0.5 if q == "p50" else 0.99):
+                out[q] = lo if hi - lo == 1 else (lo + hi) / 2
+    return out
+
+
+def bucket_low(b):
+    """`Histogram::bucket_low` of `net.rs`."""
+    if b < 16:
+        return b
+    group, sub = divmod(b - 16, 16)
+    return (16 + sub) << group
+
 
 ORDER = ["oak", "oak-nosync", "k1", "sqlite-s1", "sqlite-s2"]
 COLORS = {"oak": "#1b6ac9", "oak-nosync": "#1b6ac9", "k1": "#0b8a6a", "sqlite-s1": "#d2652d",
@@ -411,6 +498,28 @@ def report(paths, svg):
             print(f"| {r['round']} | {float(r['per_second']):,.0f} | {ms(float(r['p99_us']))} | {n} | "
                   f"{int(r['reject_us']) / max(n, 1) / 1000:.2f} |")
         print()
+    idle = [r for r in rows if r["kind"] == "idle"]
+    if idle:
+        print("### Idle connections: the server, all clients connected, median\n")
+        print("| clients | RSS MB | threads | descriptors | KB a connection (over 0) |")
+        print("|---:|---:|---:|---:|---:|")
+        by = {}
+        for r in idle:
+            by.setdefault(int(r["clients"]), []).append(r)
+        med = lambda rs, f: statistics.median(float(r[f]) for r in rs)
+        base = med(by[0], "server_rss_kb_mid") if 0 in by else None
+        for c in sorted(by):
+            rss = med(by[c], "server_rss_kb_mid")
+            per = f"{(rss - base) / c:.0f}" if base is not None and c else ""
+            print(f"| {c} | {rss / 1024:.1f} | {med(by[c], 'server_threads_mid'):.0f} | "
+                  f"{med(by[c], 'server_fds_mid'):.0f} | {per} |")
+        print()
+    conn = [r for r in rows if r["kind"] == "connect"]
+    if conn:
+        h = bc_hist(conn)
+        print("### Connecting one after another (connect, HELLO, READY, close)\n")
+        print(f"connections a second, median {statistics.median(float(r['per_second']) for r in conn):,.0f}; "
+              f"p50 {h.get('p50', 0):.0f} µs, p99 {h.get('p99', 0):.0f} µs\n")
     opened = [r for r in rows if r["kind"] == "open"]
     if opened:
         print("### Open against closed loop, 64 clients n1\n")
@@ -450,6 +559,9 @@ def main():
     elif cmd == "open":
         gate(force)
         open_loop(args[1], int(args[2]) if len(args) > 2 else 10)
+    elif cmd == "costs":
+        gate(force)
+        costs(args[1], int(args[2]) if len(args) > 2 else 5)
     elif cmd == "claims":
         gate(force)
         claims(args[1], int(args[2]) if len(args) > 2 else 30)
