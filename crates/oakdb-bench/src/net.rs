@@ -622,6 +622,13 @@ pub fn cpu_us() -> u64 {
     us(usage.ru_utime) + us(usage.ru_stime)
 }
 
+/// Connects to `addr`, trying again on a failure for up to about 2 s, and
+/// says how many times it tried again.
+pub fn connect_retrying(addr: SocketAddr) -> (Result<Client, ClientError>, u64) {
+    let _ = addr;
+    todo!()
+}
+
 /// One client: connects, waits for the others, then works until `stop`.
 fn client(
     config: &LoadConfig,

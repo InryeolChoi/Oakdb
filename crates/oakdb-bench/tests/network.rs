@@ -336,3 +336,27 @@ fn the_server_binary_reports_its_port_and_stats_and_stops_on_request() {
     );
     assert!(child.wait().unwrap().success());
 }
+
+/// A connection the server's backlog dropped is tried again, as a real
+/// client would, and counted: macOS keeps 128 waiting connections, so 512
+/// clients connecting at once lose some (design 0029 Q1).
+#[test]
+fn a_connection_that_fails_is_tried_again_and_counted() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(150));
+        let db = Db::open(&path).unwrap();
+        let server = Server::bind(db, Config::default().with(|c| c.port = port)).unwrap();
+        server.run();
+    });
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let (client, retries) = net::connect_retrying(addr);
+    assert!(client.is_ok(), "{:?}", client.err());
+    assert!(retries > 0);
+}
