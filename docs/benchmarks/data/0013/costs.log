@@ -1,0 +1,30 @@
+idle    0 rss 9264 kB threads 5 fds 9
+idle    1 rss 9216 kB threads 6 fds 10
+idle   64 rss 10992 kB threads 69 fds 73
+idle  256 rss 16016 kB threads 261 fds 265
+idle  512 rss 22944 kB threads 517 fds 521
+n2    1 oak/disk    connect r0      218.2/s p99    0.09 ms err 16797 load 2.04
+idle  512 rss 9296 kB threads 6 fds 10
+idle  256 rss 16064 kB threads 261 fds 265
+idle   64 rss 10976 kB threads 69 fds 73
+idle    1 rss 9200 kB threads 6 fds 10
+idle    0 rss 9264 kB threads 5 fds 9
+n2    1 oak/disk    connect r1      249.4/s p99    0.09 ms err 14454 load 6.27
+idle    0 rss 9232 kB threads 5 fds 9
+idle    1 rss 9248 kB threads 6 fds 10
+idle   64 rss 11536 kB threads 69 fds 73
+idle  256 rss 15984 kB threads 261 fds 265
+idle  512 rss 22960 kB threads 517 fds 521
+n2    1 oak/disk    connect r2      174.8/s p99    0.09 ms err 15544 load 4.26
+idle  512 rss 9248 kB threads 6 fds 10
+idle  256 rss 15984 kB threads 261 fds 265
+idle   64 rss 10928 kB threads 69 fds 73
+idle    1 rss 9184 kB threads 6 fds 10
+idle    0 rss 9248 kB threads 5 fds 9
+n2    1 oak/disk    connect r3      257.4/s p99    0.09 ms err 15385 load 10.40
+idle    0 rss 9168 kB threads 5 fds 9
+idle    1 rss 9312 kB threads 6 fds 10
+idle   64 rss 10912 kB threads 69 fds 73
+idle  256 rss 16096 kB threads 261 fds 265
+idle  512 rss 22896 kB threads 517 fds 521
+n2    1 oak/disk    connect r4      519.6/s p99    0.09 ms err 16537 load 6.53
