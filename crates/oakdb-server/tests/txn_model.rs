@@ -10,6 +10,9 @@
 //! the rows it wrote. Steps run one after another, so the order is the
 //! model's order.
 
+#[macro_use]
+mod both;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,9 +24,11 @@ use oakdb::fs::sim::SimFs;
 use oakdb::Db;
 use oakdb_server::client::{Client, ClientError};
 use oakdb_server::protocol::code;
-use oakdb_server::server::{Config, Server};
+use oakdb_server::server::Server;
 use oakdb_sql::{Output, Value};
 use proptest::prelude::*;
+
+both_io! {
 
 const CONNECTIONS: usize = 3;
 
@@ -257,7 +262,7 @@ fn server() -> SocketAddr {
     static ADDR: OnceLock<SocketAddr> = OnceLock::new();
     *ADDR.get_or_init(|| {
         let db = Db::open_with(SimFs::new(), "/oak").unwrap();
-        let server = Server::bind(db, Config::default().with(|c| c.port = 0)).unwrap();
+        let server = Server::bind(db, io_config().with(|c| c.port = 0)).unwrap();
         let addr = server.local_addr();
         thread::spawn(move || server.run());
         addr
@@ -334,4 +339,5 @@ proptest! {
             prop_assert_eq!(&committed, &model.committed, "after connection {}: {}", c, sql);
         }
     }
+}
 }

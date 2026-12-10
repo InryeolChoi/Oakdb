@@ -4,6 +4,9 @@
 //! The expected bytes are written out here, not taken from the crate's
 //! `code` constants, so the documented numbers are what is tested.
 
+#[macro_use]
+mod both;
+
 use std::net::SocketAddr;
 use std::thread;
 use std::time::Duration;
@@ -11,8 +14,10 @@ use std::time::Duration;
 use oakdb::Db;
 use oakdb_server::client::{Client, ClientError};
 use oakdb_server::protocol::error_code;
-use oakdb_server::server::{Config, Server};
+use oakdb_server::server::Server;
 use oakdb_sql::{every_kind, Output, SqlError, TransactionError};
+
+both_io! {
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -21,7 +26,7 @@ fn start(dir: &std::path::Path) -> SocketAddr {
     let server = Server::bind(
         db,
         // `Config` is non_exhaustive since ticket 26 (#38).
-        Config::default().with(|c| c.port = 0),
+        io_config().with(|c| c.port = 0),
     )
     .unwrap();
     let addr = server.local_addr();
@@ -207,4 +212,5 @@ fn a_second_begin_is_the_transaction_state_code() {
     let e = SqlError::Transaction(TransactionError::NeedsSession);
     assert_eq!(error_code(&e), 0x1F);
     c.query("CREATE TABLE t (id INTEGER PRIMARY KEY)").unwrap();
+}
 }

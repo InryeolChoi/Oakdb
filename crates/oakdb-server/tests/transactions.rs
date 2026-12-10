@@ -3,6 +3,9 @@
 //! at the same time, see none of each other's uncommitted writes, and
 //! lose an open transaction whichever way their connection ends.
 
+#[macro_use]
+mod both;
+
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, Barrier};
@@ -19,6 +22,8 @@ use oakdb_server::rlimit::raise_fd_limit;
 use oakdb_server::server::{Config, Monitor, Server};
 use oakdb_sql::{Output, Value};
 
+both_io! {
+
 /// How long a test waits on the server before failing instead of hanging.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -28,7 +33,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const SHORT: Duration = Duration::from_secs(1);
 
 fn config() -> Config {
-    Config::default().with(|c| c.port = 0)
+    io_config().with(|c| c.port = 0)
 }
 
 /// A server on a fresh in-memory database holding
@@ -429,7 +434,7 @@ fn outside_a_transaction_an_idle_connection_stays_unless_told_otherwise() {
 
 #[test]
 fn the_default_idle_limit_in_a_transaction_is_a_minute_and_none_outside() {
-    let config = Config::default();
+    let config = io_config();
     assert_eq!(
         config.idle_in_transaction_timeout,
         Some(Duration::from_secs(60))
@@ -591,4 +596,5 @@ fn three_hundred_connections_hold_transactions_open_at_once_and_all_commit() {
     let found = rows(&mut connect(addr));
     assert_eq!(found.len(), CLIENTS);
     assert_eq!(monitor.stats().open_transactions, 0);
+}
 }
