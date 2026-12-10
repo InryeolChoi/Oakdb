@@ -60,7 +60,8 @@ use crate::fs::{Fs, FsFile, StdFs};
 use crate::meta::{Meta, Slot, META_LEN};
 use crate::page::{Page, PAGE_SIZE};
 use crate::planted::PlantedBug;
-use crate::sync::{mpsc, Mutex, MutexGuard};
+use crate::sync::{Mutex, MutexGuard};
+use crate::ticket::{Answer, CommitTicket};
 use crate::tree::{Cursor, Tree};
 use crate::wal::{self, Replayed, Tail, Wal, CUT_FILE, HEADER_LEN, WAL_FILE};
 
@@ -210,9 +211,6 @@ impl Counters {
 /// A transaction's writes: the last write to each key, `Some(value)` for a
 /// put, `None` for a delete.
 type Writes = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
-
-/// Where the commit thread answers a request.
-type Answer = mpsc::Sender<Result<()>>;
 
 /// Work for the commit thread: a commit, or a checkpoint with where to
 /// answer it.
@@ -422,13 +420,15 @@ impl<F: Fs> Db<F> {
     /// are copies, so the ones it reads stay until it ends. It takes the
     /// tree's lock for a moment; commits do not hold it while they sync.
     pub fn begin(&self) -> Txn<'_, F> {
-        let mut committed = self.shared.committed();
-        Txn {
-            db: self,
-            snapshot: Arc::clone(&committed.tree),
-            begun_after: committed.recent.begin(),
-            writes: BTreeMap::new(),
-        }
+        TxnOn::begin(self)
+    }
+
+    /// Starts a transaction as [`Db::begin`] does, holding the database
+    /// rather than borrowing it: an [`OwnedTxn`] can go anywhere, a task
+    /// of an async runtime included, and the database stays while it lives
+    /// (issue #66, design 0030 Q2).
+    pub fn begin_owned(self: &Arc<Self>) -> OwnedTxn<F> {
+        TxnOn::begin(Arc::clone(self))
     }
 
     /// How many pages the database uses, free ones included, counting the
@@ -487,21 +487,28 @@ impl<F: Fs> Db<F> {
     /// request until the database is dropped, even after it panicked
     /// ([`Committer::guarded`]).
     fn ask(&self, request: impl FnOnce(Answer) -> Request) -> Result<()> {
-        let (answer, answered) = mpsc::channel();
+        self.send(request).wait()
+    }
+
+    /// Sends the commit thread the request `request` makes of where to
+    /// answer, and returns the ticket the answer comes to, without waiting.
+    fn send(&self, request: impl FnOnce(Answer) -> Request) -> CommitTicket {
+        let (ticket, answer) = CommitTicket::new();
         self.requests.send(request(answer));
         // Counted once it waits there, so a test that sees the count knows
         // the request is queued (design 0021 Q6).
         bump(&self.shared.counters.received, 1);
-        answered
-            .recv()
-            .expect("the commit thread answers every request")
+        ticket
     }
 }
 
 impl<F: Fs> Drop for Db<F> {
     /// Stops the commit thread and waits for it, so the files are closed
-    /// and their lock is free when this returns. No request can be under
-    /// way: each waits for its answer holding a borrow of the database.
+    /// and their lock is free when this returns. No request can be sent
+    /// meanwhile: each is sent through a borrow of the database, or an
+    /// `Arc` of it. Commits sent and not yet answered, whose tickets
+    /// outlive the database, are answered first: the commit thread takes
+    /// what is queued before it ends.
     fn drop(&mut self) {
         self.requests.close();
         if let Some(thread) = self.thread.take() {
@@ -558,25 +565,47 @@ impl Shared {
 /// A commit waiting in a batch: the transaction's writes, the number of
 /// the last commit in its snapshot, and where to answer it. The answer is
 /// taken once sent, so a batch that panics part way knows who is left.
+///
+/// The transaction ends when its commit is answered, not when it was
+/// sent: until it is judged, the commits since `begun_after` have to be
+/// kept for its conflict check, and the requester may have let go of
+/// everything but its ticket (issue #66, design 0030 Q3).
 struct Waiting {
     writes: Writes,
     begun_after: u64,
     answer: Option<Answer>,
+    shared: Arc<Shared>,
 }
 
 impl Waiting {
-    fn new(writes: Writes, begun_after: u64, answer: Answer) -> Self {
+    fn new(writes: Writes, begun_after: u64, answer: Answer, shared: Arc<Shared>) -> Self {
         Waiting {
             writes,
             begun_after,
             answer: Some(answer),
+            shared,
         }
     }
 
+    /// Ends the transaction, then answers it: a requester that sees the
+    /// answer sees the transaction ended too.
     fn answer(&mut self, result: Result<()>) {
         if let Some(answer) = self.answer.take() {
-            // A requester that is gone (it panicked) needs no answer.
-            let _ = answer.send(result);
+            self.shared.committed().recent.end(self.begun_after);
+            // A requester that is gone (it dropped its ticket) needs no
+            // answer.
+            answer.send(result);
+        }
+    }
+}
+
+impl Drop for Waiting {
+    /// Ends the transaction of a commit dropped unanswered, a bug, so
+    /// commits are not kept for it forever. Its requester panics
+    /// ([`Answer`]).
+    fn drop(&mut self) {
+        if self.answer.is_some() {
+            self.shared.committed().recent.end(self.begun_after);
         }
     }
 }
@@ -855,7 +884,7 @@ impl<File: FsFile> Handler for Committer<File> {
 
     fn checkpoint(&mut self, answer: Answer) {
         let result = self.guarded(Self::checkpoint, Error::Io).and_then(|r| r);
-        let _ = answer.send(result);
+        answer.send(result);
     }
 }
 
@@ -902,9 +931,45 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
     }
 }
 
-/// A transaction. It reads the snapshot taken when it began, with its own
-/// writes on top. Its writes stay private until [`Txn::commit`]; dropping
-/// it without committing throws them away.
+/// Something that holds a database for a transaction: a borrow (`&Db`),
+/// for a [`Txn`], or an `Arc<Db>`, for an [`OwnedTxn`] (issue #66, design
+/// 0030 Q2). The engine implements it for those two.
+pub trait DbHandle: Clone {
+    /// The file system of the database.
+    type Fs: Fs;
+
+    /// The database held.
+    fn db(&self) -> &Db<Self::Fs>;
+}
+
+impl<F: Fs> DbHandle for &Db<F> {
+    type Fs = F;
+
+    fn db(&self) -> &Db<F> {
+        self
+    }
+}
+
+impl<F: Fs> DbHandle for Arc<Db<F>> {
+    type Fs = F;
+
+    fn db(&self) -> &Db<F> {
+        self
+    }
+}
+
+/// A transaction that borrows its database: from [`Db::begin`].
+pub type Txn<'db, F = StdFs> = TxnOn<&'db Db<F>>;
+
+/// A transaction that holds its database, so it is `'static`: it can be
+/// kept anywhere, and the database is not dropped while it lives. From
+/// [`Db::begin_owned`] (issue #66, design 0030 Q2).
+pub type OwnedTxn<F = StdFs> = TxnOn<Arc<Db<F>>>;
+
+/// A transaction, on a database held by `H`: see [`Txn`] and [`OwnedTxn`].
+/// It reads the snapshot taken when it began, with its own writes on top.
+/// Its writes stay private until [`TxnOn::commit`]; dropping it without
+/// committing throws them away.
 ///
 /// Transactions are isolated by snapshot (ADR 0006): of two that write the
 /// same key, the later to commit fails with [`Error::Conflict`]. Reads are
@@ -912,8 +977,8 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
 /// read keys the other writes, and write different keys, both commit,
 /// even if a rule both checked no longer holds afterwards. Write a key
 /// both depend on to make them conflict.
-pub struct Txn<'db, F: Fs = StdFs> {
-    db: &'db Db<F>,
+pub struct TxnOn<H: DbHandle> {
+    db: H,
     /// The committed tree when the transaction began. The whole database
     /// is in memory and a commit swaps in a changed copy, so this tree
     /// never changes, checkpoints included: they write the data file, not
@@ -926,20 +991,52 @@ pub struct Txn<'db, F: Fs = StdFs> {
     /// The last write to each key: `Some(value)` for a put, `None` for a
     /// delete.
     writes: Writes,
+    /// Whether its commit was sent: the commit then ends it, once
+    /// answered ([`Waiting`]).
+    sent: bool,
 }
 
-impl<F: Fs> Txn<'_, F> {
+impl<H: DbHandle> std::fmt::Debug for TxnOn<H> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Txn")
+            .field("begun_after", &self.begun_after)
+            .field("writes", &self.writes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<H: DbHandle> TxnOn<H> {
+    /// Starts a transaction on the database `db` holds: see [`Db::begin`].
+    pub fn begin(db: H) -> Self {
+        let mut committed = db.db().shared.committed();
+        let snapshot = Arc::clone(&committed.tree);
+        let begun_after = committed.recent.begin();
+        drop(committed);
+        TxnOn {
+            db,
+            snapshot,
+            begun_after,
+            writes: BTreeMap::new(),
+            sent: false,
+        }
+    }
+
+    /// The database it runs on.
+    pub fn handle(&self) -> &H {
+        &self.db
+    }
+
     /// The value under `key` in the transaction's snapshot, or its own
     /// write to it.
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.db.check_running()?;
+        self.db.db().check_running()?;
         check_key(key)?;
         if let Some(write) = self.writes.get(key) {
             return Ok(write.clone());
         }
         let latest;
-        let tree = if self.db.shared.planted(PlantedBug::ReadLatest) {
-            latest = Arc::clone(&self.db.shared.committed().tree);
+        let tree = if self.db.db().shared.planted(PlantedBug::ReadLatest) {
+            latest = Arc::clone(&self.db.db().shared.committed().tree);
             &latest
         } else {
             &self.snapshot
@@ -960,14 +1057,14 @@ impl<F: Fs> Txn<'_, F> {
     /// began, or while the scan runs, do not change what it yields. If the
     /// engine stopped, its only item is [`Error::Stopped`].
     pub fn scan<K: AsRef<[u8]>>(&self, range: impl RangeBounds<K>) -> Scan<'_> {
-        let shared = &self.db.shared;
+        let shared = &self.db.db().shared;
         let tree =
             if shared.planted(PlantedBug::ReadLatest) || shared.planted(PlantedBug::ScanLatest) {
                 Arc::clone(&shared.committed().tree)
             } else {
                 Arc::clone(&self.snapshot)
             };
-        if let Err(e) = self.db.check_running() {
+        if let Err(e) = self.db.db().check_running() {
             return Scan::stopped(tree, e);
         }
         let (start, end) = empty_if_backwards(
@@ -990,7 +1087,7 @@ impl<F: Fs> Txn<'_, F> {
     /// longer than [`crate::MAX_ENTRY_LEN`] minus the key goes to overflow
     /// pages; values can be up to [`MAX_VALUE_LEN`] bytes.
     pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.db.check_running()?;
+        self.db.db().check_running()?;
         check_key(key)?;
         check_value_len(value.len())?;
         self.writes.insert(key.to_vec(), Some(value.to_vec()));
@@ -1000,7 +1097,7 @@ impl<F: Fs> Txn<'_, F> {
     /// Removes `key` and its value when the transaction commits. Deleting a
     /// key that does not exist is not an error.
     pub fn delete(&mut self, key: &[u8]) -> Result<()> {
-        self.db.check_running()?;
+        self.db.db().check_running()?;
         check_key(key)?;
         self.writes.insert(key.to_vec(), None);
         Ok(())
@@ -1031,30 +1128,51 @@ impl<F: Fs> Txn<'_, F> {
     /// before it (design 0018). Were that thread to panic, a bug, this
     /// commit gets [`Error::OutcomeUnknown`] and the engine stops, as if
     /// the disk had failed.
-    pub fn commit(mut self) -> Result<()> {
+    pub fn commit(self) -> Result<()> {
+        self.submit().wait()
+    }
+
+    /// Sends the commit to the commit thread and returns at once, with the
+    /// ticket its answer comes to: [`CommitTicket::wait`] for it, or
+    /// `.await` it. The answer is the one [`TxnOn::commit`] returns.
+    ///
+    /// The commit is queued once this returns. Dropping the ticket does
+    /// not take it back; the transaction ends when its commit is answered.
+    /// An async server sends a commit so, so that its worker thread does
+    /// not wait for the sync (issue #66, design 0030 Q3).
+    pub fn submit(mut self) -> CommitTicket {
         // Answers a commit with no writes, and saves a trip to the commit
         // thread once the engine stopped. The commit thread checks again,
         // and that check is the one that keeps writes from following a
         // failure.
-        self.db.check_running()?;
+        let db = self.db.db();
+        if let Err(e) = db.check_running() {
+            return CommitTicket::ready(Err(e));
+        }
         if self.writes.is_empty() {
-            return Ok(());
+            return CommitTicket::ready(Ok(()));
         }
         let writes = std::mem::take(&mut self.writes);
         let begun_after = self.begun_after;
-        self.db
-            .ask(|answer| Request::Commit(Waiting::new(writes, begun_after, answer)))
+        let shared = Arc::clone(&db.shared);
+        let ticket =
+            db.send(|answer| Request::Commit(Waiting::new(writes, begun_after, answer, shared)));
+        self.sent = true;
+        ticket
     }
 
     /// Throws away the writes.
     pub fn rollback(self) {}
 }
 
-impl<F: Fs> Drop for Txn<'_, F> {
-    /// Ends the transaction, committed or not, so the commits it began
-    /// after no longer need keeping for conflicts with it.
+impl<H: DbHandle> Drop for TxnOn<H> {
+    /// Ends the transaction, rolled back or committed with nothing to
+    /// write, so the commits it began after no longer need keeping for
+    /// conflicts with it. A commit sent ends it once answered instead.
     fn drop(&mut self) {
-        self.db.shared.committed().recent.end(self.begun_after);
+        if !self.sent {
+            self.db.db().shared.committed().recent.end(self.begun_after);
+        }
     }
 }
 

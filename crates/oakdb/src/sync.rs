@@ -12,4 +12,4 @@
 #[cfg(loom)]
 pub(crate) use loom::sync::{mpsc, Condvar, Mutex, MutexGuard};
 #[cfg(not(loom))]
-pub(crate) use std::sync::{mpsc, Condvar, Mutex, MutexGuard};
+pub(crate) use std::sync::{Condvar, Mutex, MutexGuard};
