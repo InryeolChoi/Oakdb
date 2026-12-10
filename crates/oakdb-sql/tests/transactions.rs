@@ -326,7 +326,8 @@ fn an_insert_repeating_a_key_of_its_own_leaves_nothing_inside_begin() {
     let e = fail(&mut session, "INSERT INTO t VALUES (4, 4), (5, 'x')");
     assert!(matches!(e, SqlError::TypeMismatch { .. }), "{e:?}");
     let e = fail(&mut session, "INSERT INTO t VALUES (6, 6), (NULL, 7)");
-    assert!(matches!(e, SqlError::TypeMismatch { .. }), "{e:?}");
+    // Issue #34 (design 0027 E3): NullKey, was TypeMismatch { found: None }.
+    assert!(matches!(e, SqlError::NullKey { .. }), "{e:?}");
     let e = fail(&mut session, "INSERT INTO t VALUES (7, 7), (8)");
     assert!(matches!(e, SqlError::ValueCount { .. }), "{e:?}");
     assert_eq!(seen(&mut session), vec![]);
@@ -843,4 +844,61 @@ fn a_session_can_move_to_another_thread() {
     fn assert_send<T: Send>() {}
     assert_send::<Session<'static, SimFs>>();
     assert_send::<Session<'static, oakdb::fs::StdFs>>();
+}
+
+#[test]
+fn transaction_command_names_only_what_a_session_would_run_as_one() {
+    // A client works out whether it is in a transaction from what it sent
+    // (issue #37, design 0025 Q3): only a statement the session would run
+    // as BEGIN, COMMIT or ROLLBACK counts, so one the parser refuses does
+    // not end the transaction on the client while it stays open on the
+    // server.
+    use oakdb_sql::{transaction_command, TransactionCommand};
+    assert_eq!(
+        transaction_command("BEGIN"),
+        Some(TransactionCommand::Begin)
+    );
+    assert_eq!(
+        transaction_command("  begin transaction ;"),
+        Some(TransactionCommand::Begin)
+    );
+    assert_eq!(
+        transaction_command("Commit"),
+        Some(TransactionCommand::Commit)
+    );
+    assert_eq!(
+        transaction_command("ROLLBACK TRANSACTION;"),
+        Some(TransactionCommand::Rollback)
+    );
+    // The first word is read before anything is tokenized: it ends at the
+    // first byte that cannot be in a name, whatever comes after it.
+    assert_eq!(
+        transaction_command("\n\t commit;"),
+        Some(TransactionCommand::Commit)
+    );
+    for not_one in [
+        "COMMIT now",
+        "ROLLBACK TO s",
+        "BEGIN IMMEDIATE",
+        "BEGIN; COMMIT",
+        "SELECT 1",
+        "INSERT INTO t VALUES (1, 2)",
+        "",
+        "'unterminated",
+        "BEGINS",
+        "COMMIT_1",
+        "rollback1",
+        "_BEGIN",
+        "BEGIN 'unterminated",
+    ] {
+        assert_eq!(transaction_command(not_one), None, "{not_one}");
+    }
+    // The same strings, run on a session in a transaction, keep it open.
+    let db = with_t();
+    let mut session = Session::new(&db);
+    run(&mut session, "BEGIN");
+    for not_one in ["COMMIT now", "ROLLBACK TO s", "BEGIN IMMEDIATE"] {
+        fail(&mut session, not_one);
+        assert!(session.in_transaction(), "{not_one}");
+    }
 }

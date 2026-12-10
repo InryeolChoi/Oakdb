@@ -1,0 +1,5 @@
+A = b9c1959, B = 9ba59b4, 50 rounds of 300 commits, per-round mean (reopen: time to open)
+A/B                    threads_tput:4  A    699.9 c/s  B    705.2 c/s  B/A 1.008 [0.973, 1.031]  U=1202 z=-0.33 p=7.41e-01
+A/A (control)          threads_tput:4  A    726.7 c/s  B    727.5 c/s  B/A 1.001 [0.962, 1.031]  U=1320 z=0.48 p=6.32e-01
+A/B                    threads_tput:16 A   3277.6 c/s  B   3286.1 c/s  B/A 1.003 [0.967, 1.068]  U=1102 z=-1.02 p=3.06e-01
+A/A (control)          threads_tput:16 A   3235.9 c/s  B   3243.2 c/s  B/A 1.002 [0.972, 1.031]  U=1299 z=0.34 p=7.36e-01

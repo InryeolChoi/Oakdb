@@ -13,7 +13,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-use oakdb_sql::{Output, SqlError, Value};
+use oakdb_sql::{Output, SqlError, TransactionError, Value};
 
 /// What a `HELLO` starts with, so the server can tell an Oakdb client from
 /// anything else that knocks.
@@ -64,14 +64,27 @@ pub mod code {
     pub const VALUE_COUNT: u8 = 0x07;
     /// A row with this primary key exists.
     pub const DUPLICATE_KEY: u8 = 0x08;
-    /// A value does not fit its column.
+    /// A type error: a value or an expression is not of the type its place
+    /// needs (design 0027 E8: both `TypeMismatch` and `Type`).
     pub const TYPE_MISMATCH: u8 = 0x09;
     /// What the SQL layer stored cannot be read back.
     pub const SQL_CORRUPT: u8 = 0x0a;
+    /// BEGIN inside a transaction, or COMMIT or ROLLBACK outside one
+    /// (issue #37, design 0025 Q2). The open transaction, if any, stays as
+    /// it was; the message says which.
+    pub const TRANSACTION_STATE: u8 = 0x0b;
+    /// A value out of range: integer overflow, division by zero, or an
+    /// integer literal that does not fit in 64 bits (design 0027 E4).
+    pub const ARITHMETIC: u8 = 0x0c;
+    /// A NULL in a column that cannot hold one, the primary key (design
+    /// 0027 E3).
+    pub const NULL_KEY: u8 = 0x0d;
     /// A statement error of a kind this build has no code for.
     pub const OTHER_STATEMENT: u8 = 0x1f;
     /// Another transaction committed a write to the same key first. Running
-    /// the statement again may work.
+    /// it again may work: the statement alone if it ran on its own, the
+    /// whole transaction from BEGIN if this was its COMMIT (design 0025
+    /// Q4).
     pub const CONFLICT: u8 = 0x20;
     /// A key is too long.
     pub const KEY_TOO_LARGE: u8 = 0x21;
@@ -103,6 +116,17 @@ pub mod code {
     pub const TOO_MANY_CONNECTIONS: u8 = 0x45;
     /// The client's address is not on the server's allowlist.
     pub const NOT_ALLOWED: u8 = 0x46;
+    /// The connection sat in a transaction, waiting for the next
+    /// statement, longer than the server's idle limit; the transaction was
+    /// rolled back (design 0025 Q5).
+    pub const IDLE_IN_TRANSACTION: u8 = 0x47;
+    /// The connection sat idle outside a transaction longer than the
+    /// server's limit for that, which is off unless the server sets one.
+    pub const IDLE: u8 = 0x48;
+    /// The server is shutting down (design 0028 Q6). It may come without a
+    /// request. A request it answers was not run, and no transaction is
+    /// left open: it was rolled back, or the answer before ended it.
+    pub const SHUTTING_DOWN: u8 = 0x49;
     /// The server failed in a way it should not.
     pub const INTERNAL: u8 = 0x7f;
 }
@@ -290,9 +314,14 @@ pub fn error_code(e: &SqlError) -> u8 {
         SqlError::DuplicateColumn(_) => code::DUPLICATE_COLUMN,
         SqlError::ValueCount { .. } => code::VALUE_COUNT,
         SqlError::DuplicateKey { .. } => code::DUPLICATE_KEY,
-        SqlError::TypeMismatch { .. } => code::TYPE_MISMATCH,
+        SqlError::TypeMismatch { .. } | SqlError::Type(_) => code::TYPE_MISMATCH,
+        SqlError::Arithmetic(_) => code::ARITHMETIC,
+        SqlError::NullKey { .. } => code::NULL_KEY,
         SqlError::Corrupt(_) => code::SQL_CORRUPT,
         SqlError::TransactionConflict(_) => code::CONFLICT,
+        SqlError::Transaction(TransactionError::AlreadyBegun | TransactionError::NotBegun) => {
+            code::TRANSACTION_STATE
+        }
         SqlError::Engine(e) => match e {
             oakdb::Error::Conflict { .. } => code::CONFLICT,
             oakdb::Error::KeyTooLarge { .. } => code::KEY_TOO_LARGE,
@@ -542,6 +571,9 @@ pub fn closes(code: u8) -> bool {
             | code::HANDSHAKE
             | code::TOO_MANY_CONNECTIONS
             | code::NOT_ALLOWED
+            | code::IDLE_IN_TRANSACTION
+            | code::IDLE
+            | code::SHUTTING_DOWN
             | code::INTERNAL
     )
 }

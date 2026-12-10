@@ -8,7 +8,7 @@
 //! where.
 
 use crate::expr::{ArithOp, CompareOp, Expr};
-use crate::lexer::{syntax, tokenize, Spanned, Token};
+use crate::lexer::{at_line_column, locate, syntax, tokenize, Spanned, Token};
 use crate::{ColumnType, SqlError, Value};
 
 /// A parsed statement.
@@ -76,15 +76,54 @@ pub(crate) struct ColumnDef {
 }
 
 /// Parses one command, with an optional trailing semicolon.
+/// A syntax error carries the line and column of where it is.
 pub(crate) fn parse_command(sql: &str) -> Result<Command, SqlError> {
+    let parse = || {
+        let mut parser = Parser {
+            sql,
+            tokens: tokenize(sql)?,
+            at: 0,
+            depth: 0,
+        };
+        let command = parser.command()?;
+        parser.finish()?;
+        Ok(command)
+    };
+    parse().map_err(|e| locate(e, sql))
+}
+
+/// Which transaction command `sql` is, if the parser takes it as one
+/// whole: what a [`crate::Session`] would run as BEGIN, COMMIT or
+/// ROLLBACK. Anything else, a statement or SQL that fails to parse, is
+/// `None`. The first word is read straight from the bytes, so only a
+/// statement that starts with one of the three words is tokenized and
+/// parsed at all: a 16 MiB INSERT costs one short scan.
+pub(crate) fn transaction_command(sql: &str) -> Option<crate::TransactionCommand> {
+    let rest = sql.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let first = &rest[..end];
+    if !["BEGIN", "COMMIT", "ROLLBACK"]
+        .iter()
+        .any(|keyword| first.eq_ignore_ascii_case(keyword))
+    {
+        return None;
+    }
     let mut parser = Parser {
-        tokens: tokenize(sql)?,
+        sql,
+        tokens: tokenize(sql).ok()?,
         at: 0,
         depth: 0,
     };
-    let command = parser.command()?;
-    parser.finish()?;
-    Ok(command)
+    let command = parser.command().ok()?;
+    parser.finish().ok()?;
+    match command {
+        Command::Begin => Some(crate::TransactionCommand::Begin),
+        Command::Commit => Some(crate::TransactionCommand::Commit),
+        Command::Rollback => Some(crate::TransactionCommand::Rollback),
+        Command::Run(_) => None,
+    }
 }
 
 /// Words that shape the grammar, so they cannot name a table or column.
@@ -102,6 +141,95 @@ const RESERVED: [&str; 21] = [
 /// stands in WHERE.
 const UNSUPPORTED_OPERATORS: [&str; 4] = ["LIKE", "GLOB", "REGEXP", "MATCH"];
 
+/// Words of standard SQL (or of SQLite and PostgreSQL) that start a
+/// clause Oakdb does not support, where a statement could go on after its
+/// table or its WHERE: such a word is unsupported, any other word there a
+/// syntax error (design 0027 E10, PR #85 blind test F1).
+const CLAUSES: [&str; 24] = [
+    "AS",
+    "CROSS",
+    "EXCEPT",
+    "FETCH",
+    "FOR",
+    "FROM",
+    "FULL",
+    "GROUP",
+    "HAVING",
+    "INNER",
+    "INTERSECT",
+    "JOIN",
+    "LEFT",
+    "LIMIT",
+    "NATURAL",
+    "OFFSET",
+    "ON",
+    "ORDER",
+    "RETURNING",
+    "RIGHT",
+    "UNION",
+    "USING",
+    "WHERE",
+    "WINDOW",
+];
+
+/// Words that go on a statement Oakdb reads whole, besides [`CLAUSES`]:
+/// `ON CONFLICT`, SQLite's `WITHOUT ROWID` and `STRICT` tables, `BEGIN
+/// IMMEDIATE`, `ROLLBACK TO`, `COMMIT AND CHAIN`, `BEGIN ISOLATION LEVEL`.
+const STATEMENT_TAILS: [&str; 12] = [
+    "AND",
+    "CONFLICT",
+    "DEFERRED",
+    "EXCLUSIVE",
+    "IMMEDIATE",
+    "ISOLATION",
+    "READ",
+    "RELEASE",
+    "STRICT",
+    "TO",
+    "WITHOUT",
+    "WORK",
+];
+
+/// Words that start a column constraint other than PRIMARY KEY.
+const COLUMN_CONSTRAINTS: [&str; 11] = [
+    "AUTOINCREMENT",
+    "AUTO_INCREMENT",
+    "CHECK",
+    "COLLATE",
+    "CONSTRAINT",
+    "DEFAULT",
+    "GENERATED",
+    "NOT",
+    "NULL",
+    "REFERENCES",
+    "UNIQUE",
+];
+
+/// What CREATE can make in SQL besides a table.
+const CREATE_OBJECTS: [&str; 16] = [
+    "DATABASE",
+    "DOMAIN",
+    "EXTENSION",
+    "FUNCTION",
+    "GLOBAL",
+    "INDEX",
+    "LOCAL",
+    "MATERIALIZED",
+    "OR",
+    "SCHEMA",
+    "SEQUENCE",
+    "TEMP",
+    "TEMPORARY",
+    "TRIGGER",
+    "UNIQUE",
+    "VIEW",
+];
+
+/// Whether `word` is one of `words`, in any case.
+fn one_of(words: &[&str], word: &str) -> bool {
+    words.iter().any(|k| word.eq_ignore_ascii_case(k))
+}
+
 /// What an unsupported operator's error says Oakdb supports.
 const OPERATORS_SUPPORTED: &str = "only comparisons, IS [NOT] NULL, BETWEEN and IN are supported";
 
@@ -112,7 +240,9 @@ const OPERATORS_SUPPORTED: &str = "only comparisons, IS [NOT] NULL, BETWEEN and 
 /// or that would make it recurse deeper than this, before building it.
 pub(crate) const MAX_DEPTH: usize = 200;
 
-struct Parser {
+struct Parser<'a> {
+    /// The statement, for the line and column an error names.
+    sql: &'a str,
     /// The tokens, ending with [`Token::End`], which [`Parser::next`]
     /// never moves past.
     tokens: Vec<Spanned>,
@@ -122,7 +252,7 @@ struct Parser {
     depth: usize,
 }
 
-impl Parser {
+impl Parser<'_> {
     fn peek(&self) -> &Spanned {
         &self.tokens[self.at]
     }
@@ -145,6 +275,12 @@ impl Parser {
         matches!(self.peek().token, Token::Symbol(found) if found == symbol)
     }
 
+    /// Whether the token after the next one is keyword `keyword`.
+    fn keyword_after(&self, keyword: &str) -> bool {
+        let after = &self.tokens[(self.at + 1).min(self.tokens.len() - 1)].token;
+        matches!(after, Token::Word(word) if word.eq_ignore_ascii_case(keyword))
+    }
+
     /// Takes keyword `keyword`, or fails with a syntax error.
     fn expect_keyword(&mut self, keyword: &str) -> Result<(), SqlError> {
         if self.at_keyword(keyword) {
@@ -165,17 +301,19 @@ impl Parser {
         }
     }
 
-    /// Takes keyword `keyword`, failing as unsupported if another word
-    /// stands there (real SQL has other words in that place) and as a
-    /// syntax error if something else does. `unsupported` turns the word
-    /// found into the error's text.
+    /// Takes keyword `keyword`, failing as unsupported if one of `known`
+    /// stands there instead (real SQL has those words in that place) and
+    /// as a syntax error if anything else does, a misspelled keyword
+    /// included (design 0027 E10). `unsupported` turns the word found into
+    /// the error's text.
     fn expect_keyword_or_unsupported(
         &mut self,
         keyword: &str,
+        known: &[&str],
         unsupported: impl FnOnce(&str) -> String,
     ) -> Result<(), SqlError> {
         if let Token::Word(word) = &self.peek().token {
-            if !word.eq_ignore_ascii_case(keyword) {
+            if one_of(known, word) {
                 return Err(SqlError::Unsupported(unsupported(word)));
             }
         }
@@ -195,19 +333,58 @@ impl Parser {
     fn name(&mut self) -> Result<String, SqlError> {
         let found = self.peek();
         match &found.token {
-            Token::Word(word) if RESERVED.iter().any(|k| word.eq_ignore_ascii_case(k)) => {
-                Err(syntax(
-                    found.position,
-                    &format!("`{word}` is a keyword, not a name"),
-                ))
-            }
+            Token::Word(word) if is_reserved(word) => Err(syntax(
+                found.position,
+                &format!("`{word}` is a keyword, not a name"),
+            )),
             Token::Word(word) => {
                 let word = word.clone();
                 self.next();
+                self.not_qualified(&word)?;
                 Ok(word)
             }
             _ => Err(self.expected("a name")),
         }
+    }
+
+    /// Fails as unsupported if `name`, just taken, is followed by `.` and
+    /// another name or `*`: a qualified name such as `t.id` (design 0027
+    /// E10). A `.` before anything else is left for the caller to call a
+    /// syntax error.
+    fn not_qualified(&self, name: &str) -> Result<(), SqlError> {
+        if !self.at_symbol(".") {
+            return Ok(());
+        }
+        let after = &self.tokens[(self.at + 1).min(self.tokens.len() - 1)].token;
+        let qualified = match after {
+            Token::Word(word) => !is_reserved(word),
+            Token::Symbol("*") => true,
+            _ => false,
+        };
+        if !qualified {
+            return Ok(());
+        }
+        let part = match after {
+            Token::Word(word) => word.as_str(),
+            _ => "*",
+        };
+        Err(SqlError::Unsupported(format!(
+            "qualified name `{name}.{part}`; name a table or column on its own, without `{name}.`"
+        )))
+    }
+
+    /// A column name where a value is read, failing as unsupported if a
+    /// `(` follows it: a function call such as `COUNT(*)` (design 0027
+    /// E10).
+    fn column_name(&mut self) -> Result<String, SqlError> {
+        let name = self.name()?;
+        if self.at_symbol("(") {
+            return Err(SqlError::Unsupported(format!(
+                "function `{}(...)`; only columns, literals and operators are supported",
+                name.to_ascii_uppercase()
+            )));
+        }
+        Ok(name)
     }
 
     /// command := (BEGIN | COMMIT | ROLLBACK) [TRANSACTION] | statement
@@ -247,9 +424,10 @@ impl Parser {
         }
     }
 
-    /// The end of the statement: an optional `;`, then nothing. Anything
-    /// more is unsupported: a second statement, or a clause such as `AND`
-    /// or `ORDER BY` after a complete one.
+    /// The end of the statement: an optional `;`, then nothing. A second
+    /// statement is unsupported, and so is a clause such as `ORDER BY`
+    /// after a complete one; a word that starts no clause Oakdb knows of,
+    /// such as a misspelled `ORDR`, is a syntax error (design 0027 E10).
     fn finish(&mut self) -> Result<(), SqlError> {
         let semicolon = self.at_symbol(";");
         if semicolon {
@@ -261,6 +439,9 @@ impl Parser {
                 "more than one statement: {} after `;`",
                 describe(found)
             ))),
+            Token::Word(word) if !one_of(&CLAUSES, word) && !one_of(&STATEMENT_TAILS, word) => {
+                Err(self.expected("the end of the statement"))
+            }
             found => Err(SqlError::Unsupported(format!(
                 "{} where the statement should end",
                 describe(found)
@@ -271,9 +452,14 @@ impl Parser {
     /// create := CREATE TABLE name "(" column ("," column)* ")"
     fn create(&mut self) -> Result<Statement, SqlError> {
         self.expect_keyword("CREATE")?;
-        self.expect_keyword_or_unsupported("TABLE", |word| {
+        self.expect_keyword_or_unsupported("TABLE", &CREATE_OBJECTS, |word| {
             format!("CREATE {word}; only CREATE TABLE is supported")
         })?;
+        if self.at_keyword("IF") && self.keyword_after("NOT") {
+            return Err(SqlError::Unsupported(
+                "`IF NOT EXISTS`; CREATE TABLE fails with \"table already exists\" instead".into(),
+            ));
+        }
         let name = self.name()?;
         self.expect_symbol("(")?;
         let mut columns = vec![self.column()?];
@@ -306,6 +492,14 @@ impl Parser {
             self.expect_keyword("KEY")?;
         }
         if let Token::Word(word) = &self.peek().token {
+            if !one_of(&COLUMN_CONSTRAINTS, word) {
+                let what = if primary_key {
+                    "`,` or `)`"
+                } else {
+                    "`PRIMARY KEY`, `,` or `)`"
+                };
+                return Err(self.expected(what));
+            }
             return Err(SqlError::Unsupported(format!(
                 "column constraint `{word}`; only PRIMARY KEY is supported"
             )));
@@ -320,7 +514,7 @@ impl Parser {
     /// insert := INSERT INTO name ["(" name ("," name)* ")"] VALUES row ("," row)*
     fn insert(&mut self) -> Result<Statement, SqlError> {
         self.expect_keyword("INSERT")?;
-        self.expect_keyword_or_unsupported("INTO", |word| {
+        self.expect_keyword_or_unsupported("INTO", &["OR", "IGNORE"], |word| {
             format!("INSERT {word}; only INSERT INTO is supported")
         })?;
         let table = self.name()?;
@@ -334,7 +528,7 @@ impl Parser {
         } else {
             None
         };
-        self.expect_keyword_or_unsupported("VALUES", |word| {
+        self.expect_keyword_or_unsupported("VALUES", &["SELECT", "DEFAULT", "WITH"], |word| {
             format!("`{word}` in INSERT; only VALUES is supported")
         })?;
         let mut rows = vec![self.row()?];
@@ -388,11 +582,11 @@ impl Parser {
             Token::Symbol("-") => match self.peek().token.clone() {
                 Token::Integer(digits) => {
                     self.next();
-                    integer(&digits, true, start.position)
+                    integer(self.sql, &digits, true, start.position)
                 }
                 _ => Err(self.expected("digits after `-`")),
             },
-            Token::Integer(digits) => integer(&digits, false, start.position),
+            Token::Integer(digits) => integer(self.sql, &digits, false, start.position),
             Token::Text(text) => Ok(Value::Text(text)),
             Token::Blob(bytes) => Ok(Value::Blob(bytes)),
             Token::Word(word) if word.eq_ignore_ascii_case("NULL") => Ok(Value::Null),
@@ -413,10 +607,10 @@ impl Parser {
             self.next();
             None
         } else {
-            let mut columns = vec![self.name()?];
+            let mut columns = vec![self.column_name()?];
             while self.at_symbol(",") {
                 self.next();
-                columns.push(self.name()?);
+                columns.push(self.column_name()?);
             }
             Some(columns)
         };
@@ -439,7 +633,7 @@ impl Parser {
             ));
         }
         let table = self.name()?;
-        self.expect_keyword_or_unsupported("SET", |word| {
+        self.expect_keyword_or_unsupported("SET", &["AS"], |word| {
             format!("`{word}` in UPDATE; only SET is supported after the table")
         })?;
         let mut assignments = vec![self.assignment()?];
@@ -475,7 +669,7 @@ impl Parser {
     /// delete := DELETE FROM name [WHERE expr]
     fn delete(&mut self) -> Result<Statement, SqlError> {
         self.expect_keyword("DELETE")?;
-        self.expect_keyword_or_unsupported("FROM", |word| {
+        self.expect_keyword_or_unsupported("FROM", &[], |word| {
             format!("`{word}` after DELETE; only DELETE FROM is supported")
         })?;
         let table = self.name()?;
@@ -493,10 +687,10 @@ impl Parser {
                 self.next();
                 Ok(Some(self.expr()?.expr))
             }
-            Token::Word(word) => Err(SqlError::Unsupported(format!(
+            Token::Word(word) if one_of(&CLAUSES, word) => Err(SqlError::Unsupported(format!(
                 "`{word}` in {statement}; only WHERE is supported {place}"
             ))),
-            _ => Err(self.expected("`WHERE`")),
+            _ => Err(self.expected("`WHERE` or the end of the statement")),
         }
     }
 
@@ -589,7 +783,7 @@ impl Parser {
                 Ok(inner)
             }
             Token::Word(word) if !word.eq_ignore_ascii_case("NULL") => {
-                Ok(Tree::leaf(Expr::Column(self.name()?)))
+                Ok(Tree::leaf(Expr::Column(self.column_name()?)))
             }
             Token::Word(_) | Token::Integer(_) | Token::Text(_) | Token::Blob(_) => {
                 Ok(Tree::leaf(Expr::Literal(self.literal()?)))
@@ -605,7 +799,9 @@ impl Parser {
     #[inline(never)]
     fn negative_literal(&mut self, at: usize) -> Result<Tree, SqlError> {
         match self.next().token {
-            Token::Integer(digits) => Ok(Tree::leaf(Expr::Literal(integer(&digits, true, at)?))),
+            Token::Integer(digits) => Ok(Tree::leaf(Expr::Literal(integer(
+                self.sql, &digits, true, at,
+            )?))),
             found => Err(syntax(
                 at,
                 &format!("expected digits after `-`, found {}", describe(&found)),
@@ -935,12 +1131,32 @@ fn compare_op(symbol: &str) -> Option<CompareOp> {
     })
 }
 
-/// The integer that `digits` spell, negated if `negative`, or a syntax
-/// error at `position` if it does not fit in an i64. The digits are read
-/// as an i128 first so that `-9223372036854775808`, whose digits alone do
-/// not fit in an i64, still does once negated.
-fn integer(digits: &str, negative: bool, position: usize) -> Result<Value, SqlError> {
-    let out_of_range = || syntax(position, "the integer does not fit in 64 bits");
+/// Whether `word` is one of [`RESERVED`], in any case.
+fn is_reserved(word: &str) -> bool {
+    RESERVED.iter().any(|k| word.eq_ignore_ascii_case(k))
+}
+
+/// The integer that `digits` spell, negated if `negative`. One that does
+/// not fit in an i64 is a value out of range, not a syntax error (design
+/// 0027 E4), and the error says where in `sql` it starts, at byte
+/// `position`. The digits are read as an i128 first so that
+/// `-9223372036854775808`, whose digits alone do not fit in an i64, still
+/// does once negated.
+fn integer(sql: &str, digits: &str, negative: bool, position: usize) -> Result<Value, SqlError> {
+    let out_of_range = || {
+        let sign = if negative { "-" } else { "" };
+        // A literal of thousands of digits is named by its start.
+        let shown: String = digits.chars().take(24).collect();
+        let more = if digits.len() > shown.len() {
+            "..."
+        } else {
+            ""
+        };
+        SqlError::Arithmetic(format!(
+            "the integer `{sign}{shown}{more}` at {} does not fit in 64 bits",
+            at_line_column(sql, position)
+        ))
+    };
     let magnitude: i128 = digits.parse().map_err(|_| out_of_range())?;
     let value = if negative { -magnitude } else { magnitude };
     i64::try_from(value)
