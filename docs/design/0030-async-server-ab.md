@@ -375,3 +375,22 @@ A/A 대조와 반복:
 | Q12 | 기본값 결정 | D1 미리 정한 규칙. 유지면 0010에 결과 절, 바꾸면 ADR 0011. 진 쪽은 v1 끝까지 옵션으로 | 사용자 결정 (추천안) |
 | Q13 | 완료 기준 | 이슈 6개 + 기능 동등성 + 환경 기록 | 사용자 결정 (추천안) |
 | Q14 | 검증 | 두 축 리뷰, 눈 가린 테스터, A/B + A/A, 장애 실험 5종, 이력 검사기 | 사용자 결정 (추천안) |
+
+---
+
+## 구현하며 달라진 점 (구현 중 기록)
+
+설계의 결정은 그대로 따랐고, 이름과 모양만 아래처럼 바뀌었다. 되돌리기 어려운 것은 없다.
+
+| # | 설계 | 구현 | 왜 |
+|---|---|---|---|
+| I1 | 손잡이 `D: Deref<Target = Db>` | 트레이트 `DbHandle` (`&Db`, `Arc<Db>`에 구현) + `TxnOn<H>`. 별칭 `Txn<'db>` = 빌리는 쪽, `OwnedTxn` = 소유하는 쪽 | `Deref`만으로는 파일 시스템 타입 `F`를 꺼낼 수 없다. 별칭 덕에 기존 `Txn<'_, F>` 호출부는 그대로 |
+| I2 | `Db::begin_owned`(가칭) | 그 이름 그대로 | |
+| I3 | 번호표 `CommitTicket` | 그 이름. `wait()` + 표준 `Future`. 기존 `Txn::commit()` = `submit().wait()` | 설계대로 |
+| I4 | (설계에 없음) | **보낸 커밋의 트랜잭션은 "답할 때" 끝난다.** 전에는 `Txn`이 버려질 때(`Drop`) 칠판에서 빠졌다. 이제 `submit` 뒤에는 커밋 요청(`Waiting`)이 그 등록을 넘겨받아, 커밋 스레드가 답하기 직전에 뺀다 | 번호표만 들고 트랜잭션을 버리면, 커밋이 줄에서 기다리는 동안 "그 뒤의 커밋 기록"이 지워져 **충돌을 놓칠 수 있었다.** 테스트 `a_queued_commit_still_conflicts_with_commits_made_after_it_began`가 지킨다 |
+| I5 | `Session::start -> Step::Done / Step::Committing` | `SessionOn::start -> Pending` 하나. `Pending`은 `wait()`와 `Future`를 둘 다 가진다. 커밋할 게 없으면(SELECT, BEGIN, 오류) 바로 끝난 `Pending` | 서버가 두 경우를 나눌 필요가 없었다 |
+| I6 | `server/thread.rs` + `server/async.rs` | `server.rs`(그대로) 옆에 `async_server.rs`. 공유 부분은 `server.rs`의 `pub(crate)` 함수 (`respond`, `idle_error`, `shut_session`, `rolled_back_on_error`, `Slot`, `Lingering`, …) | 스레드 서버 코드를 옮기면 diff가 커져 리뷰가 어렵다 |
+| I7 | tokio 기능에서 `macros` 끔 | **`macros` 켬** | `select!`가 `macros` 기능에 있다 |
+| I8 | 프레임 규칙을 I/O 없는 함수로 | `protocol::data_len(header)` 하나 (길이 0·너무 큼 검사). 나머지 "실제로 온 만큼만 메모리를 잡는다"는 async 읽기가 같은 상한(`FIRST_READ`)으로 따로 지킨다 | |
+| I9 | 종료 깨우기는 `watch` | 그대로. `Stop`에 `watch::Sender<bool>`. 스레드 서버의 "자기에게 접속하기"는 그대로 두었고, async 서버에도 그 손님이 오지만 0x49로 돌려보내질 뿐이다 | |
+| I10 | 테스트 `_thread`/`_async` | 매크로 `both_io!`가 파일을 통째로 두 모듈 `io_thread`, `io_async`에 넣는다. 실패한 테스트 이름이 `io_async::…`처럼 보인다 | |

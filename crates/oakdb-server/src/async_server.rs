@@ -1,0 +1,602 @@
+//! The async server: each connection a task on tokio's worker threads
+//! (issue #66, design 0030), beside the thread per connection of
+//! `server.rs` (ADR 0010). `oakdb serve --io async` picks it.
+//!
+//! It keeps every rule of the thread server (design 0030 Q7): the same
+//! door (allowlist, seats, refusals that linger), the same handshake and
+//! codes, the same session per connection rolled back however it ends, the
+//! same idle limits counted only while waiting for a frame's first byte,
+//! the same shutdown with its grace, and the same `0x7F` after a panic.
+//! What differs is how a connection waits:
+//!
+//! - for its client: the task sleeps on the socket, holding no thread,
+//!   and wakes on the shutdown signal (a `watch`) or a timer, not on a
+//!   knock or a tick (Q6);
+//! - for a commit's sync: the statement runs on the worker up to its
+//!   commit ([`oakdb_sql::SessionOn::start`]), and the task awaits the
+//!   engine's commit ticket, so no thread waits for the disk (Q3).
+//!
+//! `select!` drops the branches that lose, so it is used only where
+//! dropping loses nothing (Q6): around `fill_buf`, which looks at bytes
+//! without taking them, and around one `read`, which takes bytes only when
+//! it finishes. A statement once read runs, commit included, outside any
+//! `select!`, and is answered: as in the thread server, a statement that
+//! started always finishes.
+
+use std::future::Future;
+use std::io;
+use std::net::{SocketAddr, TcpListener as StdListener};
+use std::panic::{self, AssertUnwindSafe};
+use std::pin::Pin;
+use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use oakdb::fs::Fs;
+use oakdb::Db;
+use oakdb_sql::OwnedSession;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Runtime;
+
+use crate::protocol::{
+    closes, code, data_len, write_frame, DecodeError, Frame, FrameError, Request, Response,
+    FIRST_READ, VERSION,
+};
+use crate::server::{
+    error_frame, idle_error, respond, rolled_back_on_error, shut_session, timed_out, warn_if_old,
+    Lingering, Open, Shared, Slot, LINGER, SHUTTING_DOWN_MESSAGE, TICK,
+};
+
+/// A connection: the socket, read through a buffer. Writes go straight
+/// to the socket.
+type Conn = BufReader<TcpStream>;
+
+/// The runtime the async server runs on: `workers` worker threads, or one
+/// per CPU core.
+pub(crate) fn runtime(workers: Option<usize>) -> io::Result<Runtime> {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder
+        .enable_io()
+        .enable_time()
+        .thread_name("oakdb worker");
+    if let Some(workers) = workers {
+        builder.worker_threads(workers);
+    }
+    builder.build()
+}
+
+/// Takes connections until the shutdown starts, each on a task of its
+/// own, and returns the listener for the clients still waiting to be
+/// turned away, or `None` if it could not be had back.
+pub(crate) fn accept<F: Fs + 'static>(
+    runtime: &Runtime,
+    listener: StdListener,
+    shared: &Arc<Shared<F>>,
+    lingering: &Arc<AtomicUsize>,
+) -> Option<StdListener>
+where
+    Db<F>: Send + Sync,
+{
+    runtime.block_on(async {
+        let listener = match listener
+            .set_nonblocking(true)
+            .and_then(|()| TcpListener::from_std(listener))
+        {
+            Ok(listener) => listener,
+            Err(e) => {
+                eprintln!("oakdb: cannot listen: {e}");
+                return None;
+            }
+        };
+        let mut signal = shared.stop.signal.subscribe();
+        while shared.stop.at.get().is_none() {
+            let accepted = tokio::select! {
+                biased;
+                _ = signal.wait_for(|on| *on) => break,
+                accepted = listener.accept() => accepted,
+            };
+            let (stream, peer) = match accepted {
+                Ok(conn) => conn,
+                Err(e) => {
+                    // Out of descriptors and the like: wait instead of
+                    // spinning.
+                    eprintln!("oakdb: accepting a connection failed: {e}");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    continue;
+                }
+            };
+            if shared.stop.at.get().is_some() {
+                let message = SHUTTING_DOWN_MESSAGE.into();
+                refuse(lingering, stream, code::SHUTTING_DOWN, message);
+                break;
+            }
+            if !shared.allow.allows(peer.ip()) {
+                eprintln!("oakdb: refused {peer}: not on the allowlist");
+                let message = format!("address {} is not allowed", peer.ip());
+                refuse(lingering, stream, code::NOT_ALLOWED, message);
+                continue;
+            }
+            let Some(slot) = Slot::take(shared) else {
+                let max = shared.max_connections;
+                eprintln!("oakdb: refused {peer}: {max} connections already");
+                let message = format!("too many connections (max {max})");
+                refuse(lingering, stream, code::TOO_MANY_CONNECTIONS, message);
+                continue;
+            };
+            tokio::spawn(connection(slot, stream, peer));
+        }
+        match listener.into_std() {
+            Ok(listener) => Some(listener),
+            Err(e) => {
+                eprintln!("oakdb: cannot turn away the clients waiting: {e}");
+                None
+            }
+        }
+    })
+}
+
+/// Sends an error to a client turned away at the door, on a task of its
+/// own, and closes once it has had a moment to read it. Past
+/// [`crate::server::MAX_LINGERING`] such clients the socket closes at
+/// once, after reading off what has already arrived, as in the thread
+/// server.
+fn refuse(lingering: &Arc<AtomicUsize>, stream: TcpStream, code: u8, message: String) {
+    let turn = Lingering::take(lingering);
+    tokio::spawn(async move {
+        let mut conn = BufReader::new(stream);
+        let _ = write(&mut conn, &error_frame(code, message), Some(LINGER)).await;
+        let _ = conn.get_mut().shutdown().await;
+        match turn {
+            Some(turn) => {
+                linger(&mut conn).await;
+                drop(turn);
+            }
+            None => {
+                let mut sink = [0u8; 4096];
+                while matches!(conn.get_ref().try_read(&mut sink), Ok(n) if n > 0) {}
+            }
+        }
+    });
+}
+
+/// Serves one connection to its end, gives its seat back, and logs it.
+async fn connection<F: Fs + 'static>(slot: Slot<F>, stream: TcpStream, peer: SocketAddr)
+where
+    Db<F>: Send + Sync,
+{
+    eprintln!("oakdb: {peer} connected");
+    let mut conn = BufReader::new(stream);
+    // The session lives inside `serve`, so it is dropped, and its
+    // transaction rolled back, before the client hears of a panic.
+    let served = CatchUnwind(Box::pin(serve(&slot.shared, &mut conn, peer))).await;
+    match served {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("oakdb: connection from {peer}: {e}"),
+        Err(()) => {
+            // The panic hook has printed what happened.
+            eprintln!("oakdb: connection from {peer} failed inside the server");
+            let message = "the server failed on this connection".to_string();
+            let _ = send_error(&mut conn, code::INTERNAL, message, Some(LINGER)).await;
+        }
+    }
+    eprintln!("oakdb: {peer} disconnected");
+    drop(slot);
+}
+
+/// A future that turns a panic while polling `0` into `Err(())`, so the
+/// client can be told before its socket closes. The future that panicked
+/// is not polled again; it is dropped with this.
+struct CatchUnwind<T>(Pin<Box<T>>);
+
+impl<T: Future> Future for CatchUnwind<T> {
+    type Output = Result<T::Output, ()>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let inner = self.0.as_mut();
+        match panic::catch_unwind(AssertUnwindSafe(|| inner.poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(out)) => Poll::Ready(Ok(out)),
+            Err(_) => Poll::Ready(Err(())),
+        }
+    }
+}
+
+/// What waiting for the next frame came to.
+enum Wait {
+    /// Its first byte is here.
+    Ready,
+    /// The client closed the connection between frames.
+    Closed,
+    /// The idle limit passed first.
+    Idle,
+    /// The server is shutting down, and this connection is to close now.
+    ShuttingDown,
+}
+
+/// What the connection does after an error.
+enum Next {
+    GoOn,
+    Close,
+}
+
+/// Runs one connection to its end: the thread server's `serve`, awaiting
+/// where it blocks.
+async fn serve<F: Fs>(shared: &Shared<F>, conn: &mut Conn, peer: SocketAddr) -> io::Result<()> {
+    conn.get_ref().set_nodelay(true)?;
+    let mut open: Option<Open> = None;
+
+    // The handshake, waited for as any frame is, so a shutdown reaches a
+    // client that has not said HELLO yet too. Its writes have no limit,
+    // as in the thread server.
+    match wait_for_frame(shared, conn, None, &mut open, peer, false).await? {
+        Wait::Ready => {}
+        Wait::Closed => return Ok(()),
+        Wait::Idle | Wait::ShuttingDown => {
+            return shut(shared, conn, None::<OwnedSession<F>>).await
+        }
+    }
+    let mut stopped = false;
+    let frame = match read_frame(shared, conn, None, false, &mut stopped).await {
+        Ok(Some(frame)) => frame,
+        Ok(None) => return Ok(()),
+        Err(FrameError::Io(_)) if stopped => {
+            return shut(shared, conn, None::<OwnedSession<F>>).await
+        }
+        Err(e) => return frame_failed(conn, e, None).await,
+    };
+    let refused = match Request::decode(frame) {
+        Ok(Request::Hello { version: VERSION }) => None,
+        Ok(Request::Hello { version }) => Some(format!(
+            "the client speaks protocol {version}, this server speaks {VERSION}"
+        )),
+        Err(DecodeError::BadMagic) => Some("not an Oakdb client".to_string()),
+        _ => Some("the first frame must be HELLO".to_string()),
+    };
+    if let Some(message) = refused {
+        return send_error(conn, code::HANDSHAKE, message, None)
+            .await
+            .map(|_| ());
+    }
+    if shared.shutting_down(false) {
+        return shut(shared, conn, None::<OwnedSession<F>>).await;
+    }
+    send(conn, &Response::Ready { version: VERSION }, None).await?;
+
+    // Dropped however this function ends, a panic included: that rolls an
+    // open transaction back (design 0025 Q1). It holds the database, so it
+    // can live in this task across `.await` (design 0030 Q2).
+    let mut session = OwnedSession::new(Arc::clone(&shared.db));
+    loop {
+        let in_transaction = session.in_transaction();
+        let idle = if in_transaction {
+            shared.idle_in_transaction
+        } else {
+            shared.idle
+        };
+        let waited = wait_for_frame(shared, conn, idle, &mut open, peer, in_transaction).await?;
+        match waited {
+            Wait::Ready => {}
+            Wait::Closed => return Ok(()),
+            Wait::Idle => return idled(conn, session, idle, peer).await,
+            Wait::ShuttingDown => return shut(shared, conn, Some(session)).await,
+        }
+        // Halfway through a frame, each read gets the same limit, and the
+        // shutdown reaches it too (review S1).
+        let mut stopped = false;
+        let frame = match read_frame(shared, conn, idle, in_transaction, &mut stopped).await {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return Ok(()),
+            Err(FrameError::Io(_)) if stopped => return shut(shared, conn, Some(session)).await,
+            Err(FrameError::Io(e)) if timed_out(&e) => {
+                return idled(conn, session, idle, peer).await;
+            }
+            Err(e) => return frame_failed(conn, e, idle).await,
+        };
+        let failed = match Request::decode(frame) {
+            Ok(Request::Query(sql)) => {
+                let response = run(shared, &mut session, &sql).await;
+                open = match (open, session.in_transaction()) {
+                    (None, true) => Some(Open {
+                        since: Instant::now(),
+                        warned: false,
+                    }),
+                    (open, true) => open,
+                    (_, false) => None,
+                };
+                warn_if_old(shared, &mut open, peer);
+                if let Err(e) = send(conn, &response, idle).await {
+                    return Err(rolled_back_on_error(session, e));
+                }
+                continue;
+            }
+            Err(DecodeError::NotUtf8) => (code::NOT_UTF8, DecodeError::NotUtf8.to_string()),
+            Ok(Request::Hello { .. }) => (code::MALFORMED, "HELLO was already sent".to_string()),
+            Err(e) => (code::MALFORMED, e.to_string()),
+        };
+        if let Next::Close = send_error(conn, failed.0, failed.1, idle).await? {
+            return Ok(());
+        }
+    }
+}
+
+/// Runs one statement on the connection's session and makes its response.
+/// The statement runs on this worker up to its commit; the task then
+/// awaits the commit, and the worker serves other connections meanwhile
+/// (design 0030 Q3, Q4).
+async fn run<F: Fs>(shared: &Shared<F>, session: &mut OwnedSession<F>, sql: &str) -> Response {
+    #[cfg(test)]
+    if sql == crate::server::tests::PANIC {
+        panic!("a bug in the server (planted by the test)");
+    }
+    let answer = session.start(sql);
+    respond(shared, answer.await)
+}
+
+/// Waits for the first byte of the next frame, at most `idle`: as the
+/// thread server's `wait_for_frame`. Only this wait counts as idle. It
+/// wakes to log the open transaction's age once that passes the warning
+/// limit. The shutdown is looked at before anything already sent: once a
+/// connection is to close, a statement sent after its last answer is not
+/// run.
+async fn wait_for_frame<F: Fs>(
+    shared: &Shared<F>,
+    conn: &mut Conn,
+    idle: Option<Duration>,
+    open: &mut Option<Open>,
+    peer: SocketAddr,
+    in_transaction: bool,
+) -> io::Result<Wait> {
+    let deadline = idle.map(|idle| Instant::now() + idle);
+    loop {
+        if shared.shutting_down(in_transaction) {
+            return Ok(Wait::ShuttingDown);
+        }
+        let warn_at = match (&*open, shared.long_transaction) {
+            (Some(o), Some(after)) if !o.warned => Some(o.since + after),
+            _ => None,
+        };
+        let wake = match (deadline, warn_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        tokio::select! {
+            biased;
+            () = closing(shared, in_transaction, Duration::ZERO) => {
+                return Ok(Wait::ShuttingDown);
+            }
+            () = sleep_until(wake) => {
+                warn_if_old(shared, open, peer);
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    return Ok(Wait::Idle);
+                }
+            }
+            // `fill_buf` takes no byte, so the branches above losing it
+            // loses nothing.
+            filled = conn.fill_buf() => {
+                return match filled {
+                    Ok([]) => Ok(Wait::Closed),
+                    Ok(_) => Ok(Wait::Ready),
+                    Err(e) => Err(e),
+                };
+            }
+        }
+    }
+}
+
+/// Reads a frame whose first byte is here, as the protocol's `read_frame`
+/// does, each read waiting at most `idle`. Once the connection is to
+/// close, a frame already on its way gets one more [`TICK`], and then the
+/// read gives up with `stopped` set (review S1).
+async fn read_frame<F: Fs>(
+    shared: &Shared<F>,
+    conn: &mut Conn,
+    idle: Option<Duration>,
+    in_transaction: bool,
+    stopped: &mut bool,
+) -> Result<Option<Frame>, FrameError> {
+    let mut header = [0u8; 4];
+    let mut got = 0;
+    while got < header.len() {
+        match read_some(
+            shared,
+            conn,
+            &mut header[got..],
+            idle,
+            in_transaction,
+            stopped,
+        )
+        .await
+        {
+            Ok(0) if got == 0 => return Ok(None),
+            Ok(0) => return Err(FrameError::Truncated),
+            Ok(n) => got += n,
+            Err(e) => return Err(FrameError::Io(e)),
+        }
+    }
+    let want = data_len(header)?;
+    let mut command = [0u8; 1];
+    match read_some(shared, conn, &mut command, idle, in_transaction, stopped).await {
+        Ok(0) => return Err(FrameError::Truncated),
+        Ok(_) => {}
+        Err(e) => return Err(FrameError::Io(e)),
+    }
+    // The length is only a claim: memory grows with the bytes that really
+    // arrive, at most FIRST_READ ahead of them (review S2).
+    let mut payload = Vec::with_capacity(want.min(FIRST_READ));
+    while payload.len() < want {
+        let start = payload.len();
+        payload.resize(start + (want - start).min(FIRST_READ), 0);
+        match read_some(
+            shared,
+            conn,
+            &mut payload[start..],
+            idle,
+            in_transaction,
+            stopped,
+        )
+        .await
+        {
+            Ok(0) => return Err(FrameError::Truncated),
+            Ok(n) => payload.truncate(start + n),
+            Err(e) => return Err(FrameError::Io(e)),
+        }
+    }
+    Ok(Some(Frame {
+        command: command[0],
+        payload,
+    }))
+}
+
+/// One read of at most `buf.len()` bytes, waiting at most `idle`, and
+/// giving up a [`TICK`] after the connection is to close, with `stopped`
+/// set. `read` takes bytes only when it finishes, so losing to a timer
+/// loses none.
+async fn read_some<F: Fs>(
+    shared: &Shared<F>,
+    conn: &mut Conn,
+    buf: &mut [u8],
+    idle: Option<Duration>,
+    in_transaction: bool,
+    stopped: &mut bool,
+) -> io::Result<usize> {
+    let idle_until = idle.map(|idle| Instant::now() + idle);
+    tokio::select! {
+        biased;
+        () = closing(shared, in_transaction, TICK) => {
+            *stopped = true;
+            Err(io::Error::new(io::ErrorKind::TimedOut, SHUTTING_DOWN_MESSAGE))
+        }
+        () = sleep_until(idle_until) => Err(io::ErrorKind::TimedOut.into()),
+        read = conn.read(buf) => read,
+    }
+}
+
+/// Finishes `after` past the moment this connection is to close once the
+/// shutdown has started: at once outside a transaction, at the end of the
+/// grace inside one. Never, until the shutdown starts.
+async fn closing<F: Fs>(shared: &Shared<F>, in_transaction: bool, after: Duration) {
+    let mut signal = shared.stop.signal.subscribe();
+    let started = signal.wait_for(|on| *on).await.is_ok();
+    if !started {
+        // The handle is gone with the server: nothing will start it.
+        return std::future::pending().await;
+    }
+    sleep_until(shared.closes_at(in_transaction).map(|at| at + after)).await;
+}
+
+/// Sleeps until `at`, or forever.
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Writes `frame`, each write of the socket waiting at most `limit` to
+/// make progress: what a socket's write timeout does in the thread server.
+async fn write(conn: &mut Conn, frame: &Frame, limit: Option<Duration>) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    write_frame(&mut bytes, frame)?;
+    let mut rest = bytes.as_slice();
+    while !rest.is_empty() {
+        let wrote = match limit {
+            None => conn.write(rest).await,
+            Some(limit) => tokio::time::timeout(limit, conn.write(rest))
+                .await
+                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())),
+        }?;
+        if wrote == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        rest = &rest[wrote..];
+    }
+    conn.flush().await
+}
+
+/// Sends an `ERROR`. After a code that [`closes`] the connection, it waits
+/// for the client to read it and says to close.
+async fn send_error(
+    conn: &mut Conn,
+    code: u8,
+    message: String,
+    limit: Option<Duration>,
+) -> io::Result<Next> {
+    write(conn, &error_frame(code, message), limit).await?;
+    if closes(code) {
+        linger(conn).await;
+        Ok(Next::Close)
+    } else {
+        Ok(Next::GoOn)
+    }
+}
+
+/// Sends a response, or [`code::RESULT_TOO_LARGE`] if it cannot be sent as
+/// a frame.
+async fn send(conn: &mut Conn, response: &Response, limit: Option<Duration>) -> io::Result<()> {
+    match response.encode() {
+        Ok(frame) => write(conn, &frame, limit).await,
+        Err(e) => send_error(conn, code::RESULT_TOO_LARGE, e.message, limit)
+            .await
+            .map(|_| ()),
+    }
+}
+
+/// Stops writing and reads what the client still sends, for up to
+/// [`LINGER`], so the close does not reset the connection and throw away
+/// the error it was just sent.
+async fn linger(conn: &mut Conn) {
+    let _ = conn.get_mut().shutdown().await;
+    let deadline = tokio::time::Instant::now() + LINGER;
+    let mut sink = [0u8; 4096];
+    while let Ok(Ok(n)) = tokio::time::timeout_at(deadline, conn.read(&mut sink)).await {
+        if n == 0 {
+            break;
+        }
+    }
+}
+
+/// What to do after a frame could not be read.
+async fn frame_failed(conn: &mut Conn, e: FrameError, limit: Option<Duration>) -> io::Result<()> {
+    match e {
+        FrameError::Empty => send_error(conn, code::MALFORMED, e.to_string(), limit)
+            .await
+            .map(|_| ()),
+        FrameError::TooLarge(_) => send_error(conn, code::FRAME_TOO_LARGE, e.to_string(), limit)
+            .await
+            .map(|_| ()),
+        // The client left, mid-frame or with an error: nobody to tell.
+        FrameError::Truncated => Ok(()),
+        FrameError::Io(e) => Err(e),
+    }
+}
+
+/// The connection idled past its limit: rolls back what it held, tells it
+/// so, and closes.
+async fn idled<F: Fs>(
+    conn: &mut Conn,
+    session: OwnedSession<F>,
+    idle: Option<Duration>,
+    peer: SocketAddr,
+) -> io::Result<()> {
+    let (code, message) = idle_error(session, idle, peer);
+    // Whatever half-frame was read is dropped with the connection.
+    send_error(conn, code, message, Some(LINGER))
+        .await
+        .map(|_| ())
+}
+
+/// The server is shutting down: rolls back what the connection held, tells
+/// it so with `0x49`, and closes (design 0028 Q3, Q6).
+async fn shut<F: Fs>(
+    shared: &Shared<F>,
+    conn: &mut Conn,
+    session: Option<OwnedSession<F>>,
+) -> io::Result<()> {
+    shut_session(shared, session);
+    let message = SHUTTING_DOWN_MESSAGE.into();
+    send_error(conn, code::SHUTTING_DOWN, message, Some(LINGER))
+        .await
+        .map(|_| ())
+}

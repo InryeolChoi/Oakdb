@@ -17,6 +17,10 @@ doc = false
 oakdb = { path = "../oakdb" }
 oakdb-sql = { path = "../oakdb-sql" }
 libc = "0.2"
+# The async server (issue #66, design 0030 Q1): the multi-thread runtime
+# and only what it uses (`macros` for `select!`). The engine does not
+# depend on it.
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
 
 [dev-dependencies]
 proptest = "1"
