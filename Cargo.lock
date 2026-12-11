@@ -489,6 +489,7 @@ dependencies = [
  "oakdb-sql",
  "rusqlite",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

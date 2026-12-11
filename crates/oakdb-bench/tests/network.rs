@@ -367,7 +367,7 @@ fn a_connection_that_fails_is_tried_again_and_counted() {
 /// have only about 4 096 threads on macOS, so those clients are tasks.
 #[test]
 fn ids_tell_apart_ten_thousand_clients() {
-    assert!(net::MAX_CLIENTS >= 10_000, "{}", net::MAX_CLIENTS);
+    const { assert!(net::MAX_CLIENTS >= 10_000) };
 }
 
 /// The async driver counts as the thread driver does: the same window,

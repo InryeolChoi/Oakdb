@@ -6,22 +6,27 @@
 //! cargo run --release -p oakdb-bench --bin net_load -- --port <n> \
 //!     [--workload n1..n5] [--clients 1] [--mode closed|open|connect|idle] \
 //!     [--rate <req/s>] [--hold <s>] [--warmup 1] [--window 5] \
-//!     [--preload 10000] [--hot 16] [--extra 0] [--seed 1]
+//!     [--preload 10000] [--hot 16] [--extra 0] [--seed 1] \
+//!     [--driver threads|async] [--workers <n>]
 //! ```
 //!
-//! `--preload` and `--hot` must be what the server put in.
+//! `--preload` and `--hot` must be what the server put in. `--driver async`
+//! runs the clients as tasks on `--workers` threads (one per core if left
+//! out), for more clients than a process can have threads (issue #66): the
+//! closed loop and idle clients only.
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use oakdb_bench::net::{run_load, LoadConfig, Mode, NetWorkload};
+use oakdb_bench::net::{run_load, Driver, LoadConfig, Mode, NetWorkload};
 
 fn parse() -> Result<LoadConfig, String> {
     let mut port = None;
     let mut workload = NetWorkload::N1;
     let mut clients = 1;
     let (mut mode, mut rate, mut hold) = ("closed".to_owned(), None, 5.0);
+    let (mut driver, mut workers) = ("threads".to_owned(), None);
     let mut rest: Vec<(String, String)> = Vec::new();
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -33,6 +38,11 @@ fn parse() -> Result<LoadConfig, String> {
             "--mode" => mode = value,
             "--rate" => rate = Some(value.parse::<f64>().map_err(|e| e.to_string())?),
             "--hold" => hold = value.parse::<f64>().map_err(|e| e.to_string())?,
+            "--driver" => driver = value,
+            "--workers" => match value.parse::<usize>() {
+                Ok(n) if n >= 1 => workers = Some(n),
+                _ => return Err(format!("--workers {value}: at least 1")),
+            },
             _ => rest.push((flag, value)),
         }
     }
@@ -46,6 +56,11 @@ fn parse() -> Result<LoadConfig, String> {
             hold: Duration::from_secs_f64(hold),
         },
         (m, r) => return Err(format!("--mode {m} with --rate {r:?}")),
+    };
+    config.driver = match (driver.as_str(), workers) {
+        ("threads", None) => Driver::Threads,
+        ("async", workers) => Driver::Async { workers },
+        (d, w) => return Err(format!("--driver {d} with --workers {w:?}")),
     };
     let secs = |v: &str| {
         v.parse::<f64>()
@@ -62,6 +77,13 @@ fn parse() -> Result<LoadConfig, String> {
             "--extra" => config.extra_clients = count(&value)?,
             "--seed" => config.seed = value.parse().map_err(|e| format!("{value}: {e}"))?,
             _ => return Err(format!("unknown argument {flag}")),
+        }
+    }
+    if let Driver::Async { .. } = config.driver {
+        if !matches!(config.mode, Mode::Closed | Mode::Idle { .. }) || config.extra_clients > 0 {
+            return Err(
+                "--driver async runs the closed loop and idle clients, without --extra".into(),
+            );
         }
     }
     Ok(config)
