@@ -600,3 +600,87 @@ async fn shut<F: Fs>(
         .await
         .map(|_| ())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpStream as StdStream;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use oakdb::fs::sim::SimFs;
+    use oakdb::Db;
+
+    use crate::allow::Allowlist;
+    use crate::protocol::{code, read_frame, write_frame, Request, Response, VERSION};
+    use crate::server::tests::PANIC;
+    use crate::server::{Shared, Slot};
+
+    /// The async twin of the thread server's test (review P1 of PR #91):
+    /// a panic while a task serves a statement reaches the client as 0x7F,
+    /// and the session dropped with the task rolls its transaction back.
+    #[test]
+    fn a_panic_inside_a_transaction_sends_0x7f_and_rolls_the_transaction_back() {
+        let shared = Arc::new(Shared {
+            db: Arc::new(Db::open_with(SimFs::new(), "/oak").unwrap()),
+            allow: Allowlist::default(),
+            max_connections: 1,
+            active: AtomicUsize::new(0),
+            stop_logged: AtomicBool::new(false),
+            idle_in_transaction: None,
+            idle: None,
+            long_transaction: None,
+            stop: Arc::default(),
+            grace: Duration::ZERO,
+            closed: AtomicUsize::new(0),
+            rolled_back: AtomicUsize::new(0),
+        });
+        oakdb_sql::execute(&shared.db, "CREATE TABLE t (id INTEGER PRIMARY KEY)").unwrap();
+        let runtime = super::runtime(Some(1)).unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let mut client = StdStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let serving = {
+            let shared = Arc::clone(&shared);
+            runtime.spawn(async move {
+                let (stream, peer) = listener.accept().await.unwrap();
+                let slot = Slot::take(&shared).expect("a seat is free");
+                super::connection(slot, stream, peer).await;
+            })
+        };
+
+        let mut ask = |request: Request| {
+            write_frame(&mut client, &request.encode()).unwrap();
+            Response::decode(read_frame(&mut client).unwrap().unwrap()).unwrap()
+        };
+        ask(Request::Hello { version: VERSION });
+        assert_eq!(ask(Request::Query("BEGIN".into())), Response::Done);
+        assert_eq!(
+            ask(Request::Query("INSERT INTO t VALUES (1)".into())),
+            Response::Affected(1)
+        );
+        assert_eq!(shared.db.stats().open_transactions, 1);
+        match ask(Request::Query(PANIC.into())) {
+            Response::Error { code, .. } => assert_eq!(code, code::INTERNAL),
+            other => panic!("expected ERROR, got {other:?}"),
+        }
+        drop(client);
+        runtime.block_on(serving).unwrap();
+
+        // The task's future, and the session in it, were dropped.
+        assert_eq!(shared.db.stats().open_transactions, 0);
+        assert_eq!(shared.active.load(std::sync::atomic::Ordering::Acquire), 0);
+        let out = oakdb_sql::execute(&shared.db, "SELECT id FROM t").unwrap();
+        assert_eq!(
+            out,
+            oakdb_sql::Output::Rows {
+                columns: vec!["id".into()],
+                rows: vec![]
+            }
+        );
+    }
+}

@@ -53,7 +53,9 @@ Oakdb는 B+Tree 키-값 엔진 위에 단순한 관계형 층을 얹고, 여러 
 | 용어 | 코드 이름 | 뜻 | 어디 | 피할 말 |
 |---|---|---|---|---|
 | **데이터베이스** | `Db` | 열린 DB 하나. 여러 스레드가 나눠 쓰고, 버리면 커밋 스레드가 끝난다. | `db.rs` | |
-| **트랜잭션** | `Txn<'db>`, `Db::begin` | 스냅샷을 읽고 쓰기를 개인 버퍼에 모았다가 커밋이나 롤백으로 끝나는 일 하나. `Db`를 빌린다. | ADR 0006, `db.rs` | |
+| **트랜잭션** | `TxnOn<H>`, 별칭 `Txn<'db>`(`Db::begin`)·`OwnedTxn`(`Db::begin_owned`) | 스냅샷을 읽고 쓰기를 개인 버퍼에 모았다가 커밋이나 롤백으로 끝나는 일 하나. `Txn`은 `Db`를 빌리고, `OwnedTxn`은 `Arc<Db>`를 쥐어 `.await` 너머·다른 스레드로 옮겨 다닌다. | ADR 0006, 설계 0030 Q2, `db.rs` | |
+| **DB 손잡이** | `DbHandle`(`&Db`, `Arc<Db>`) | 트랜잭션과 세션이 DB에 닿는 길. 빌리든 쥐든 같은 코드가 돈다. | 설계 0030 Q2 | |
+| **커밋 번호표** | `CommitTicket`, `TxnOn::submit` | 커밋을 커밋 스레드에 보내고 받는 표. sync가 끝나면 답이 적힌다. `wait()`로 기다리거나 `.await`한다. 트랜잭션은 표를 보낼 때가 아니라 **답이 적힐 때** 끝난다(칠판 등록을 커밋 요청이 넘겨받음). | 설계 0030 Q3·I4, `ticket.rs` | 답장 채널 |
 | **스냅샷** | `Txn.snapshot`(`Arc<Tree>`) | 트랜잭션이 시작 순간에 잡아 둔 커밋된 트리. 끝날 때까지 이 트리만 읽는다. | ADR 0006, 설계 0015 | 장부 사진(비유로만) |
 | **개인 버퍼** | `Txn.writes`(`Writes`) | 커밋 전까지 트랜잭션의 쓰기를 모아 두는 곳. 키마다 마지막 쓰기, 삭제는 `None`. | ADR 0006, 설계 0002 | 쓰기 모음, 포스트잇(비유로만) |
 | **커밋 번호** | `begun_after`, `RecentWrites::last` | 메모리에서 커밋마다 1부터 붙이는 번호. 저장하지 않고, 트랜잭션은 시작 때의 번호를 기억한다. | 설계 0016, `conflict.rs` | |
@@ -102,7 +104,8 @@ Oakdb는 B+Tree 키-값 엔진 위에 단순한 관계형 층을 얹고, 여러 
 |---|---|---|---|---|
 | **SQL 층** | `oakdb-sql` | SQL 문자열을 엔진의 키·값 호출로 바꾸는 크레이트. 엔진은 SQL을 전혀 모른다. | 설계 0017 C1 | |
 | **자동 커밋** | `execute(&db, sql)` | 문장 하나를 자기 트랜잭션에서 돌리고 성공하면 커밋, 실패하면 통째로 버리는 방식. | 설계 0017·0023 | autocommit |
-| **세션** | `Session<'db>` | 문장을 차례로 돌리며 BEGIN부터 COMMIT·ROLLBACK까지 트랜잭션 하나를 열어 두는 것. 서버는 접속마다 하나를 둔다. | 설계 0023, `session.rs` | |
+| **세션** | `SessionOn<H>`, 별칭 `Session<'db>`·`OwnedSession` | 문장을 차례로 돌리며 BEGIN부터 COMMIT·ROLLBACK까지 트랜잭션 하나를 열어 두는 것. 서버는 접속마다 하나를 둔다. async 서버는 `Arc<Db>`를 쥔 `OwnedSession`을 쓴다. | 설계 0023, 설계 0030 Q2, `session.rs` | |
+| **진행 중인 문장** | `Pending`, `SessionOn::start` | 문장을 돌리고 커밋이 남았으면 번호표를 들고 있는 것. `wait()`나 `.await`로 응답을 받는다. `execute`는 `start(sql).wait()`. | 설계 0030 Q3, `session.rs` | |
 | **명령** | `Command::{Begin, Commit, Rollback, Run}` | 파서가 낸 결과: 트랜잭션 명령 셋, 또는 실행할 문장 하나. | 설계 0023, `parser.rs` | |
 | **문장** | `Statement` | CREATE TABLE·INSERT·SELECT·UPDATE·DELETE 하나. | 설계 0017·0022, `parser.rs` | |
 | **렉서 / 파서** | `lexer.rs`, `parser.rs` | 문자열을 토큰으로 자르고, 토큰을 문장으로 만드는 손으로 쓴 재귀 하강 파서. | 설계 0017 C2 | |
@@ -131,6 +134,7 @@ Oakdb는 B+Tree 키-값 엔진 위에 단순한 관계형 층을 얹고, 여러 
 | **질의와 응답** | `QUERY`(0x02), `ROWS`·`AFFECTED`·`DONE`·`ERROR` | 문장 하나를 보내고 응답 하나를 받는 왕복. 응답은 맨 앞 비트가 켜져 있다. | `docs/protocol.md` 3·4절 | |
 | **오류 코드** | `code::*` | `0x01–0x1F` 문장 오류, `0x20–0x3F` 엔진 오류, `0x40–0x5F` 대화 규칙 위반(대개 끊음), `0x7F` 서버 내부 오류. | `docs/protocol.md` 6절 | |
 | **접속 스레드** | `server.rs`, `CONNECTION_STACK`(256KiB) | 접속 하나를 끝까지 맡는 스레드. 접속 하나 = 스레드 하나 = 트랜잭션 하나. | ADR 0010, 설계 0020 | 연결 스레드 |
+| **I/O 방식** | `Io::{Thread, Async}`, `--io thread\|async`, `async_workers`, `--async-workers` | 접속을 스레드마다 맡을지(기본), tokio 일꾼 몇 개가 작업(task)으로 돌릴지. 통신 규칙과 동작은 같다. | 설계 0030 Q5, `async_server.rs` | |
 | **접속 상한** | `max_connections`(기본 512), 코드 `0x45` | 동시에 받는 접속 수의 한도. 넘으면 인사 전에 오류를 보내고 끊는다. | ADR 0010 | |
 | **파일 기술자 한도** | `rlimit::raise_fd_limit` | 시작할 때 soft 한도를 `상한 + 64`까지 올린다. 모자라면 시작을 거부한다. | ADR 0010 | |
 | **허용 목록** | `Allowlist`, `Ipv4Net`, `--allow`, `--allow-file`, 코드 `0x46` | 접속을 받을 IPv4 주소·CIDR 목록. 루프백은 항상 허용. **인증이 아니다.** | `docs/protocol.md` 7절, 설계 0020 8-1, `allow.rs` | allowlist |
