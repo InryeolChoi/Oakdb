@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use oakdb::fs::{Fs, StdFs};
 use oakdb::{Db, Stats};
-use oakdb_bench::net::{cpu_us, preload_oak};
+use oakdb_bench::net::{context_switches, cpu_us, preload_oak};
 use oakdb_bench::sqlite_server::{Setup, SqliteServer};
 use oakdb_bench::NoSyncFs;
 use oakdb_server::server::{Config, Io, Monitor, Server, ShutdownHandle};
@@ -125,7 +125,7 @@ fn stats_line(stats: &Stats, connections: usize) -> String {
     let sizes: Vec<String> = stats.batch_sizes.iter().map(u64::to_string).collect();
     format!(
         "stats commits={} conflicts={} batches={} wal_syncs={} largest_batch={} \
-         batch_sizes={} connections={connections} server_cpu_us={}",
+         batch_sizes={} connections={connections} server_cpu_us={} server_csw={}",
         stats.commits,
         stats.conflicts,
         stats.batches,
@@ -133,6 +133,7 @@ fn stats_line(stats: &Stats, connections: usize) -> String {
         stats.largest_batch,
         sizes.join(";"),
         cpu_us(),
+        context_switches(),
     )
 }
 

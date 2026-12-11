@@ -394,3 +394,7 @@ A/A 대조와 반복:
 | I8 | 프레임 규칙을 I/O 없는 함수로 | `protocol::data_len(header)` 하나 (길이 0·너무 큼 검사). 나머지 "실제로 온 만큼만 메모리를 잡는다"는 async 읽기가 같은 상한(`FIRST_READ`)으로 따로 지킨다 | |
 | I9 | 종료 깨우기는 `watch` | 그대로. `Stop`에 `watch::Sender<bool>`. 스레드 서버의 "자기에게 접속하기"는 그대로 두었고, async 서버에도 그 손님이 오지만 0x49로 돌려보내질 뿐이다 | |
 | I10 | 테스트 `_thread`/`_async` | 매크로 `both_io!`가 파일을 통째로 두 모듈 `io_thread`, `io_async`에 넣는다. 실패한 테스트 이름이 `io_async::…`처럼 보인다 | |
+| I11 | 부하 발생기에 async 손님 모드 (Q9) | `net_load --driver async --workers <n>`: 손님이 tokio 작업. 행 번호의 주인 비트 12 → 14 (16,383명까지). **두 서버 모두** 이 손님으로 잰다 | 손님 쪽을 같게 둬야 공정하고, 스레드 손님은 4,096명을 못 넘는다 |
+| I12 | 5회 번갈아 (Q10) | 서버마다 **8회**, 짝마다 순서를 바꿈(A B, B A, …). A/A는 "짝에서 먼저 돈 회차 vs 나중에 돈 회차" | 5보다 많고, 짝 순서의 영향도 A/A에 들어간다 |
+| I13 | 문맥 전환 수 `getrusage` (H5) | Linux는 `getrusage`, **macOS는 `proc_pidinfo`의 `pti_csw`** | macOS `getrusage`는 자발적 전환을 늘 0으로 준다 |
+| I14 | W3 "일부는 BEGIN 후" | 노는 손님의 **절반**(`--idle-in-transaction N/2`) | "일부"를 숫자로 정함 |

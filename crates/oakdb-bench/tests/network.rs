@@ -411,3 +411,51 @@ fn async_idle_clients_hold_their_connections_and_send_nothing() {
     assert_eq!(out.commits, 0, "{out:?}");
     assert_eq!(out.total_commits, 0, "{out:?}");
 }
+
+/// Some idle clients wait inside a transaction they began (design 0030
+/// Q10, W3): what a held transaction adds to a connection's cost. Both
+/// drivers.
+#[test]
+fn some_idle_clients_wait_inside_a_transaction() {
+    for driver in [net::Driver::Threads, net::Driver::Async { workers: None }] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path()).unwrap();
+        net::preload_oak(&db, PRELOAD, HOT);
+        let server = Server::bind(db, Config::default().with(|c| c.port = 0)).unwrap();
+        let (addr, monitor) = (server.local_addr(), server.monitor());
+        thread::spawn(move || server.run());
+        let config = LoadConfig {
+            driver,
+            mode: Mode::Idle {
+                hold: Duration::from_millis(800),
+            },
+            idle_in_transaction: 3,
+            ..load(addr, NetWorkload::N1, 8)
+        };
+        let run = thread::spawn(move || net::run_load(&config));
+        let mut open = 0;
+        for _ in 0..40 {
+            thread::sleep(Duration::from_millis(25));
+            open = monitor.stats().open_transactions;
+            if monitor.connections() == 8 && open == 3 {
+                break;
+            }
+        }
+        assert_eq!(open, 3, "{driver:?}");
+        let out = run.join().unwrap();
+        assert_eq!(out.connect_failures, 0, "{out:?}");
+        assert_eq!(out.errors, 0, "{out:?}");
+    }
+}
+
+/// This process's context switches only grow, and a sleep adds some
+/// (design 0030 Q10, H5).
+#[test]
+fn context_switches_are_counted() {
+    let before = net::context_switches();
+    for _ in 0..5 {
+        thread::sleep(Duration::from_millis(2));
+    }
+    let after = net::context_switches();
+    assert!(after > before, "{before} -> {after}");
+}

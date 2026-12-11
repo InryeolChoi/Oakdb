@@ -454,6 +454,10 @@ pub struct LoadConfig {
     pub extra_clients: usize,
     /// What runs the clients: a thread each, or tasks.
     pub driver: Driver,
+    /// Idle clients: how many of them (the first ones) send `BEGIN` and
+    /// wait inside the transaction, holding a snapshot (design 0030 Q10,
+    /// W3).
+    pub idle_in_transaction: usize,
 }
 
 /// What runs the load generator's clients.
@@ -494,6 +498,7 @@ impl LoadConfig {
             seed: 1,
             extra_clients: 0,
             driver: Driver::Threads,
+            idle_in_transaction: 0,
         }
     }
 }
@@ -660,6 +665,44 @@ pub fn cpu_us() -> u64 {
     us(usage.ru_utime) + us(usage.ru_stime)
 }
 
+/// This process's context switches so far, all threads (design 0030 Q10,
+/// H5). macOS's `getrusage` leaves the voluntary ones at 0, so there it
+/// is the task's count from `proc_pidinfo`; on Linux, `getrusage`'s
+/// voluntary and involuntary ones together.
+pub fn context_switches() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::zeroed();
+        let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+        // SAFETY: `proc_pidinfo` writes at most `size` bytes into `info`,
+        // and says how many it wrote; this process's pid is valid.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDTASKINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        if written != size {
+            return 0;
+        }
+        // SAFETY: filled whole, as checked above.
+        unsafe { info.assume_init() }.pti_csw as u64
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        // SAFETY: as in `cpu_us`.
+        let usage = unsafe {
+            libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr());
+            usage.assume_init()
+        };
+        (usage.ru_nvcsw + usage.ru_nivcsw) as u64
+    }
+}
+
 /// Connects to `addr`, trying again on a failure for up to about 2 s, and
 /// says how many times it tried again.
 pub fn connect_retrying(addr: SocketAddr) -> (Result<Client, ClientError>, u64) {
@@ -716,6 +759,9 @@ fn client(
     };
     match config.mode {
         Mode::Idle { hold } => {
+            if index < config.idle_in_transaction && client.query("BEGIN").is_err() {
+                counted.errors += 1;
+            }
             sleep_until(w.from + hold);
             drop(client);
         }
@@ -1163,6 +1209,9 @@ async fn async_client(
         inserted: 0,
     };
     if let Mode::Idle { hold } = config.mode {
+        if index < config.idle_in_transaction && client.query("BEGIN").await.is_err() {
+            counted.errors += 1;
+        }
         tokio::time::sleep_until((w.from + hold).into()).await;
         return counted;
     }
