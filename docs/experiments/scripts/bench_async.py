@@ -7,7 +7,8 @@ from bench_network.py next to it.
     python3 docs/experiments/scripts/bench_async.py report <csv>...
     python3 docs/experiments/scripts/bench_async.py smoke
 
-`run` measures, for every load and client count, `rounds` rounds of each
+`run` goes on from where it stopped: a round already in the CSV is not
+run again. It measures, for every load and client count, `rounds` rounds of each
 server (10 by default) in turns A B B A A B B A ..., so heat and background
 work fall on both alike. Each server's rounds split in two by their place
 in the pair (first or second) for the A/A control: a difference between
@@ -242,15 +243,29 @@ def environment(path):
             f.write(f"{k}={v}\n")
 
 
+def done(path):
+    """The rounds already in the CSV, to go on from where a run stopped."""
+    if not os.path.exists(path):
+        return set()
+    with open(path, newline="") as f:
+        return {(r["load"], int(r["clients"]), int(r["round"]), r["server"])
+                for r in csv.DictReader(f) if r.get("kind") == "ab"}
+
+
 def run(path, rounds):
     bn.build()
     environment(path)
+    skip = done(path)
+    if skip:
+        print(f"going on: {len(skip)} rounds already in {path}", flush=True)
     out = Writer(path)
     for load in LOADS:
         for clients in (IDLE if load == "w3" else CLIENTS):
             for r in range(rounds):
                 order = SERVERS if r % 2 == 0 else SERVERS[::-1]
                 for slot, server_kind in enumerate(order):
+                    if (load, clients, r, server_kind) in skip:
+                        continue
                     row = once(server_kind, load, clients, seed=r + 1)
                     row.update(kind="ab", round=r, slot=slot)
                     out.write(row)
