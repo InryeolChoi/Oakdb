@@ -603,6 +603,12 @@ impl Drop for Waiting {
     /// Ends the transaction of a commit dropped unanswered, a bug, so
     /// commits are not kept for it forever. Its requester panics
     /// ([`Answer`]).
+    ///
+    /// Taking the `committed` lock here cannot deadlock if the commit
+    /// thread panics while it holds it (review S10 of PR #91): every guard
+    /// lives in a scope inside the call that owns the batch, so unwinding
+    /// drops the guard before it drops the batch's `Waiting`s, and a
+    /// poisoned lock is taken all the same.
     fn drop(&mut self) {
         if self.answer.is_some() {
             self.shared.committed().recent.end(self.begun_after);
