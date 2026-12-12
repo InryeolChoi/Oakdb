@@ -16,6 +16,8 @@ libc = "0.2"
 # The same SQLite on both OSes, built from its C source (design 0026 Q6):
 # the system's differs in version and build options.
 rusqlite = { version = "0.42.0", features = ["bundled"] }
+# The async driver of the load generator (issue #66, design 0030 Q9).
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "time", "sync"] }
 
 [dev-dependencies]
 tempfile = "3"

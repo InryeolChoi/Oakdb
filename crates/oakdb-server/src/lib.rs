@@ -2,6 +2,7 @@
 //! server that runs SQL for clients over TCP, and the CLI client.
 
 pub mod allow;
+mod async_server;
 pub mod cli;
 pub mod client;
 pub mod protocol;

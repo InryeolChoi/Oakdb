@@ -360,3 +360,102 @@ fn a_connection_that_fails_is_tried_again_and_counted() {
     assert!(client.is_ok(), "{:?}", client.err());
     assert!(retries > 0);
 }
+
+// ---- the async driver (issue #66, design 0030 Q9) ----
+
+/// Ids tell apart the thousands of clients ticket 28 runs: a process can
+/// have only about 4 096 threads on macOS, so those clients are tasks.
+#[test]
+fn ids_tell_apart_ten_thousand_clients() {
+    const { assert!(net::MAX_CLIENTS >= 10_000) };
+}
+
+/// The async driver counts as the thread driver does: the same window,
+/// one latency per counted answer, Little's law, the same workloads.
+#[test]
+fn the_async_driver_counts_as_the_thread_driver_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = oak_server(dir.path(), 64);
+    for workload in [NetWorkload::N1, NetWorkload::N2, NetWorkload::N5] {
+        let out = net::run_load(&LoadConfig {
+            driver: net::Driver::Async { workers: Some(2) },
+            ..load(addr, workload, 8)
+        });
+        assert!(out.commits > 0, "{workload:?}: {out:?}");
+        assert_eq!(out.errors, 0, "{out:?}");
+        assert_eq!(out.unanswered, 0, "{out:?}");
+        assert_eq!(out.connect_failures, 0, "{out:?}");
+        assert_eq!(out.latency.count(), out.commits, "{out:?}");
+        assert!(out.little.is_some_and(|l| l.is_finite() && l > 0.0));
+        if workload == NetWorkload::N5 {
+            assert!(out.hot_sum.is_some(), "{out:?}");
+        }
+        assert!(out.line().contains("driver=async"), "{}", out.line());
+    }
+}
+
+/// Idle clients on the async driver stay connected for the hold and send
+/// nothing.
+#[test]
+fn async_idle_clients_hold_their_connections_and_send_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = oak_server(dir.path(), 64);
+    let out = net::run_load(&LoadConfig {
+        driver: net::Driver::Async { workers: None },
+        mode: Mode::Idle {
+            hold: Duration::from_millis(100),
+        },
+        ..load(addr, NetWorkload::N1, 16)
+    });
+    assert_eq!(out.connect_failures, 0, "{out:?}");
+    assert_eq!(out.commits, 0, "{out:?}");
+    assert_eq!(out.total_commits, 0, "{out:?}");
+}
+
+/// Some idle clients wait inside a transaction they began (design 0030
+/// Q10, W3): what a held transaction adds to a connection's cost. Both
+/// drivers.
+#[test]
+fn some_idle_clients_wait_inside_a_transaction() {
+    for driver in [net::Driver::Threads, net::Driver::Async { workers: None }] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path()).unwrap();
+        net::preload_oak(&db, PRELOAD, HOT);
+        let server = Server::bind(db, Config::default().with(|c| c.port = 0)).unwrap();
+        let (addr, monitor) = (server.local_addr(), server.monitor());
+        thread::spawn(move || server.run());
+        let config = LoadConfig {
+            driver,
+            mode: Mode::Idle {
+                hold: Duration::from_millis(800),
+            },
+            idle_in_transaction: 3,
+            ..load(addr, NetWorkload::N1, 8)
+        };
+        let run = thread::spawn(move || net::run_load(&config));
+        let mut open = 0;
+        for _ in 0..40 {
+            thread::sleep(Duration::from_millis(25));
+            open = monitor.stats().open_transactions;
+            if monitor.connections() == 8 && open == 3 {
+                break;
+            }
+        }
+        assert_eq!(open, 3, "{driver:?}");
+        let out = run.join().unwrap();
+        assert_eq!(out.connect_failures, 0, "{out:?}");
+        assert_eq!(out.errors, 0, "{out:?}");
+    }
+}
+
+/// This process's context switches only grow, and a sleep adds some
+/// (design 0030 Q10, H5).
+#[test]
+fn context_switches_are_counted() {
+    let before = net::context_switches();
+    for _ in 0..5 {
+        thread::sleep(Duration::from_millis(2));
+    }
+    let after = net::context_switches();
+    assert!(after > before, "{before} -> {after}");
+}

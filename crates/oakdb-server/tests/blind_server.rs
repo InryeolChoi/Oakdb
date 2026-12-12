@@ -7,6 +7,9 @@
 //! tested. Most tests run the real `oakdb` binary as a child process on
 //! port 0 and read the address it prints.
 
+#[macro_use]
+mod both;
+
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
@@ -17,6 +20,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod common;
+
+both_io! {
 
 const BIN: &str = env!("CARGO_BIN_EXE_oakdb");
 const MAX_FRAME: u32 = 16 * 1024 * 1024;
@@ -60,7 +65,7 @@ fn start_in(dir: &Path, extra: &[&str]) -> Result<Srv, StartFailure> {
         .arg("serve")
         .arg("--data")
         .arg(dir)
-        .args(["--port", "0"])
+        .args(["--port", "0", "--io", IO_FLAG])
         .args(extra)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -392,7 +397,7 @@ fn a_server_on_a_port_already_in_use_refuses_to_start_with_exit_code_1() {
 
 #[test]
 fn serve_without_data_does_not_start() {
-    let out = common::output_within(Command::new(BIN).args(["serve", "--port", "0"]), "");
+    let out = common::output_within(Command::new(BIN).args(["serve", "--io", IO_FLAG, "--port", "0"]), "");
     assert!(!out.status.success());
     assert!(!lossy(&out.stdout).contains("listening on"));
 }
@@ -1047,7 +1052,7 @@ fn a_strict_allowlist_turns_a_loopback_client_away_with_0x46_before_hello() {
     let db = oakdb::Db::open(dir.path()).unwrap();
     let server = Server::bind(
         db,
-        Config::default().with(|c| {
+        io_config().with(|c| {
             c.port = 0;
             c.allow = Allowlist::strict(vec![]);
             c.max_connections = 8;
@@ -1227,4 +1232,5 @@ fn the_cli_exits_with_1_when_the_server_is_turned_away_by_the_connection_limit()
     let run = cli(&srv, "CREATE TABLE x (id INTEGER PRIMARY KEY);\n");
     assert_ne!(run.code, Some(0), "stdout: {}", run.stdout);
     assert!(!run.stdout.contains("OK"));
+}
 }

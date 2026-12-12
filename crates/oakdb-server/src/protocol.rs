@@ -246,13 +246,7 @@ pub fn read_frame(r: &mut impl Read) -> Result<Option<Frame>, FrameError> {
             Err(e) => return Err(FrameError::Io(e)),
         }
     }
-    let len = u32::from_be_bytes(header);
-    if len == 0 {
-        return Err(FrameError::Empty);
-    }
-    if len > MAX_FRAME_LEN {
-        return Err(FrameError::TooLarge(len));
-    }
+    let want = data_len(header)?;
     let mut command = [0u8; 1];
     r.read_exact(&mut command).map_err(|e| match e.kind() {
         io::ErrorKind::UnexpectedEof => FrameError::Truncated,
@@ -261,7 +255,6 @@ pub fn read_frame(r: &mut impl Read) -> Result<Option<Frame>, FrameError> {
     // The length is only a claim: memory grows with the bytes that really
     // arrive, so connections that each claim 16 MiB and send nothing hold
     // a few KiB each, not 16 MiB (review S2).
-    let want = len as usize - 1;
     let mut payload = Vec::with_capacity(want.min(FIRST_READ));
     r.take(want as u64)
         .read_to_end(&mut payload)
@@ -273,6 +266,20 @@ pub fn read_frame(r: &mut impl Read) -> Result<Option<Frame>, FrameError> {
         command: command[0],
         payload,
     }))
+}
+
+/// How many bytes of data follow the command byte of a frame whose
+/// length field is `header`, or why the frame is refused: the rule every
+/// frame reader keeps, blocking or async (issue #66, design 0030 Q6).
+pub fn data_len(header: [u8; 4]) -> Result<usize, FrameError> {
+    let len = u32::from_be_bytes(header);
+    if len == 0 {
+        return Err(FrameError::Empty);
+    }
+    if len > MAX_FRAME_LEN {
+        return Err(FrameError::TooLarge(len));
+    }
+    Ok(len as usize - 1)
 }
 
 /// Room a frame's data gets before any of it arrives. Past this the

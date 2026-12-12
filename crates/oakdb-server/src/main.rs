@@ -10,7 +10,7 @@ use oakdb::Db;
 use oakdb_server::allow::{Allowlist, Ipv4Net};
 use oakdb_server::client::Client;
 use oakdb_server::server::{
-    Config, Server, ShutdownHandle, DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT,
+    Config, Io, Server, ShutdownHandle, DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT,
     DEFAULT_LONG_TRANSACTION_WARNING, DEFAULT_MAX_CONNECTIONS, DEFAULT_PORT,
     DEFAULT_SHUTDOWN_GRACE,
 };
@@ -20,7 +20,7 @@ usage:
   oakdb serve --data <dir> [--port <n>] [--allow <ip or cidr>]... [--allow-file <file>]
               [--max-connections <n>] [--idle-in-transaction-timeout <s>]
               [--idle-timeout <s>] [--warn-transaction-age <s>]
-              [--shutdown-grace <s>]
+              [--shutdown-grace <s>] [--io thread|async] [--async-workers <n>]
   oakdb cli [--host <host>] [--port <n>]
 
 serve
@@ -40,6 +40,10 @@ serve
   --shutdown-grace <s>     on shutdown, give open transactions this many
                            seconds to finish before rolling them back
                            (default 10, 0 to roll them back at once)
+  --io thread|async        serve each connection on a thread of its own
+                           (default), or as a task on a few worker threads
+  --async-workers <n>      worker threads of --io async (default: one per
+                           CPU core)
 
   SIGINT (Ctrl-C) or SIGTERM shuts the server down: new connections are
   refused, a statement running is answered, connections are closed with
@@ -137,6 +141,8 @@ fn serve(args: &[String]) -> Result<ExitCode, Usage> {
     let mut idle = Duration::ZERO;
     let mut warn_age = DEFAULT_LONG_TRANSACTION_WARNING;
     let mut grace = DEFAULT_SHUTDOWN_GRACE;
+    let mut io = Io::default();
+    let mut async_workers: Option<usize> = None;
     for (flag, value) in flags(args)? {
         match flag {
             "--data" => data = Some(PathBuf::from(value)),
@@ -146,6 +152,17 @@ fn serve(args: &[String]) -> Result<ExitCode, Usage> {
             "--idle-timeout" => idle = seconds(flag, value)?,
             "--warn-transaction-age" => warn_age = seconds(flag, value)?,
             "--shutdown-grace" => grace = seconds(flag, value)?,
+            "--io" => {
+                io = match value {
+                    "thread" => Io::Thread,
+                    "async" => Io::Async,
+                    _ => return Err(Usage(format!("--io must be thread or async, not {value}"))),
+                }
+            }
+            "--async-workers" => match number(flag, value)? {
+                0 => return Err(Usage("--async-workers must be at least 1".into())),
+                n => async_workers = Some(n),
+            },
             "--allow" => match value.parse() {
                 Ok(net) => nets.push(net),
                 Err(reason) => return fail(format!("--allow {reason}")),
@@ -212,6 +229,8 @@ fn serve(args: &[String]) -> Result<ExitCode, Usage> {
         c.idle_timeout = Some(idle);
         c.long_transaction_warning = Some(warn_age);
         c.shutdown_grace = grace;
+        c.io = io;
+        c.async_workers = async_workers;
     });
     let server = match Server::bind_with(db, config, handle) {
         Ok(server) => server,
