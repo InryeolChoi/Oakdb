@@ -32,6 +32,9 @@ for both servers, so the client side is the same and can reach 10 000
 (macOS lets a process have about 4 096 threads). The thread server past
 that limit refuses some clients: `connect_failures` says how many.
 
+Run it under `caffeinate -dims`: a round the machine slept through is
+marked failed, since its clocks stopped (first run, 2026-12-12).
+
 Rounds of 2 000 clients or more wait until the TIME_WAIT sockets they
 left are mostly gone, so the next round finds free ephemeral ports.
 """
@@ -66,7 +69,7 @@ TIME_WAIT_LEFT = 1000
 TIME_WAIT_MAX_S = 90
 LOAD_TIMEOUT_S = 600
 
-FIELDS = ["kind", "round", "slot", "server", "load", "workload", "clients", "driver", "window_s",
+FIELDS = ["kind", "ts", "round", "slot", "server", "load", "workload", "clients", "driver", "window_s",
           "commits", "total_commits", "per_second", "errors", "retries", "unanswered", "p50_us", "p99_us", "p999_us",
           "mean_us", "connect_us", "connect_failures", "connect_retries", "little", "load_cpu_us",
           "engine_commits", "batches", "wal_syncs", "largest_batch", "server_cpu_us",
@@ -101,7 +104,8 @@ def once(server_kind, load, clients, seed):
     counts them all for idle clients), the server's memory and threads are
     read."""
     workload = WORKLOAD.get(load, "n1")
-    row = {"server": server_kind, "load": load, "workload": workload, "clients": clients,
+    wall, mono = time.time(), time.monotonic()
+    row = {"ts": time.strftime("%H:%M:%S"), "server": server_kind, "load": load, "workload": workload, "clients": clients,
            "time_wait_before": time_wait()}
     with tempfile.TemporaryDirectory(prefix="ab-") as d:
         server = subprocess.Popen(
@@ -176,6 +180,11 @@ def once(server_kind, load, clients, seed):
     stats.pop("connections", None)
     row.update({k: v for k, v in stats.items() if k in FIELDS})
     row["load1"] = f"{os.getloadavg()[0]:.2f}"
+    # macOS's monotonic clock stops while the machine sleeps; the wall
+    # clock does not. A round the machine slept through is not a round.
+    slept = (time.time() - wall) - (time.monotonic() - mono)
+    if slept > 5:
+        row["failed"] = (row.get("failed", "") + f" machine slept {slept:.0f} s").strip()
     time.sleep(bn.REST)
     if clients >= MANY:
         drain()
