@@ -61,7 +61,11 @@ impl Client {
     /// away (allowlist, connection limit, version) gives
     /// [`ClientError::Server`].
     pub fn connect(addr: impl ToSocketAddrs) -> Result<Client, ClientError> {
-        let writer = TcpStream::connect(addr)?;
+        Client::handshake(TcpStream::connect(addr)?)
+    }
+
+    /// Says HELLO on a new connection and reads the answer.
+    fn handshake(writer: TcpStream) -> Result<Client, ClientError> {
         writer.set_nodelay(true)?;
         let mut client = Client {
             reader: BufReader::new(writer.try_clone()?),
@@ -85,8 +89,12 @@ impl Client {
         addr: impl ToSocketAddrs,
         timeout: Duration,
     ) -> Result<Client, ClientError> {
-        let _ = timeout;
-        Client::connect(addr)
+        let writer = TcpStream::connect(addr)?;
+        writer.set_read_timeout(Some(timeout))?;
+        writer.set_write_timeout(Some(timeout))?;
+        let client = Client::handshake(writer)?;
+        client.set_timeout(None)?;
+        Ok(client)
     }
 
     /// How long to wait on the server before failing; `None` waits forever.

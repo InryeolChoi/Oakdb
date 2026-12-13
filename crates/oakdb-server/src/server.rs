@@ -552,7 +552,11 @@ fn accept<F: Fs + 'static>(
             refuse(lingering, stream, code::NOT_ALLOWED, message);
             continue;
         }
-        admit(shared, lingering, stream, peer, spawn_thread);
+        if !admit(shared, lingering, stream, peer, spawn_thread) {
+            // Out of threads: the next client would find none either, so
+            // wait as when `accept` fails instead of spinning (issue #97).
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -595,23 +599,38 @@ where
         );
         return true;
     };
+    // Shared with the thread, so that the socket is still here to say
+    // why if no thread can be had.
+    let stream = Arc::new(stream);
+    let theirs = Arc::clone(&stream);
     let spawned = spawn(
         format!("oakdb {peer}"),
         CONNECTION_STACK,
         Box::new(move || {
             eprintln!("oakdb: {peer} connected");
-            serve_guarded(peer, &stream, || serve(&slot.shared, &stream, peer));
+            serve_guarded(peer, &theirs, || serve(&slot.shared, &theirs, peer));
             eprintln!("oakdb: {peer} disconnected");
             drop(slot);
         }),
     );
-    // On failure the closure is dropped, which frees the slot and
-    // closes the socket.
-    if let Err(e) = spawned {
-        eprintln!("oakdb: no thread for {peer}: {e}");
-        return false;
+    let Err(e) = spawned else {
+        return true;
+    };
+    // The closure was dropped with its seat and its share of the socket.
+    // Turned away like a client past the limit, with the same code: the
+    // client cannot tell the two apart, and need not (design 0031 Q1).
+    eprintln!("oakdb: no thread for {peer}: {e}");
+    if let Ok(stream) = Arc::try_unwrap(stream) {
+        let message = format!("too many connections (no thread for another: {e})");
+        refuse_with(
+            spawn,
+            lingering,
+            stream,
+            code::TOO_MANY_CONNECTIONS,
+            message,
+        );
     }
-    true
+    false
 }
 
 /// Sends `0x49` to every client already waiting in the system's queue, so
@@ -665,20 +684,28 @@ fn refuse_with(
     let mut writer = &stream;
     let _ = write_frame(&mut writer, &error_frame(code, message));
     let _ = stream.shutdown(net::Shutdown::Write);
+    let stream = Arc::new(stream);
     if let Some(turn) = Lingering::take(lingering) {
-        // If no thread can be had, the closure is dropped and the socket
-        // closes at once.
-        let _ = spawn(
+        let theirs = Arc::clone(&stream);
+        let spawned = spawn(
             "oakdb refusal".into(),
             LINGER_STACK,
             Box::new(move || {
-                linger(&stream);
+                linger(&theirs);
                 drop(turn);
             }),
         );
-    } else if stream.set_nonblocking(true).is_ok() {
+        if spawned.is_ok() {
+            return;
+        }
+        // No thread to linger on, and the turn went back with the
+        // closure. Closing with the client's HELLO still unread would
+        // send a reset, which can wipe out the error before the client
+        // reads it (issue #97): read off what has come, as below.
+    }
+    if stream.set_nonblocking(true).is_ok() {
         let mut sink = [0u8; 4096];
-        while matches!((&stream).read(&mut sink), Ok(n) if n > 0) {}
+        while matches!((&*stream).read(&mut sink), Ok(n) if n > 0) {}
     }
 }
 

@@ -13,6 +13,7 @@
 //! omission, Q4).
 
 use std::fmt::Write as _;
+use std::io;
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -647,6 +648,16 @@ fn connect_retrying_within(
             // Let in, or turned away by the server: trying again changes
             // nothing.
             r @ (Ok(_) | Err(ClientError::Server { .. })) => return (r, retries),
+            // Let in and never answered: trying again would wait as long
+            // again, up to CONNECT_TRIES times (issue #97).
+            Err(ClientError::Io(e))
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return (Err(ClientError::Io(e)), retries)
+            }
             Err(e) if retries >= CONNECT_TRIES => return (Err(e), retries),
             Err(_) => {
                 retries += 1;
