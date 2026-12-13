@@ -1,9 +1,9 @@
 //! A client: connects, says HELLO, and sends one statement at a time.
 
 use std::fmt;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oakdb_sql::{transaction_command, Output, TransactionCommand};
 
@@ -72,18 +72,19 @@ impl Client {
     /// away (allowlist, connection limit, version) gives
     /// [`ClientError::Server`].
     pub fn connect(addr: impl ToSocketAddrs) -> Result<Client, ClientError> {
-        Client::handshake(TcpStream::connect(addr)?)
+        Client::handshake(TcpStream::connect(addr)?, None)
     }
 
-    /// Says HELLO on a new connection and reads the answer.
-    fn handshake(writer: TcpStream) -> Result<Client, ClientError> {
+    /// Says HELLO on a new connection and reads the answer, by `until` if
+    /// given.
+    fn handshake(writer: TcpStream, until: Option<Instant>) -> Result<Client, ClientError> {
         writer.set_nodelay(true)?;
         let mut client = Client {
             reader: BufReader::new(writer.try_clone()?),
             writer,
             in_transaction: false,
         };
-        match client.call(&Request::Hello { version: VERSION })? {
+        match client.call_by(&Request::Hello { version: VERSION }, until)? {
             Response::Ready { version: VERSION } => Ok(client),
             Response::Ready { version } => Err(ClientError::Protocol(format!(
                 "the server speaks protocol {version}, this client speaks {VERSION}"
@@ -92,20 +93,36 @@ impl Client {
         }
     }
 
-    /// [`Client::connect`], giving up with [`ClientError::Io`] (`TimedOut`
-    /// or `WouldBlock`, by system) when the handshake has not finished
-    /// within `timeout`. [`Client::connect`] waits for the server's answer
-    /// forever (issue #97).
+    /// [`Client::connect`] with one deadline, `timeout` from now, for
+    /// making the connection and for the whole handshake: a server that
+    /// never answers, or answers a byte at a time, gives
+    /// [`ClientError::Io`], for which [`ClientError::is_timeout`] holds.
+    /// A zero `timeout` gives up at once. Once connected, the client waits
+    /// forever again, as after [`Client::connect`] (issue #97).
     pub fn connect_timeout(
         addr: impl ToSocketAddrs,
         timeout: Duration,
     ) -> Result<Client, ClientError> {
-        let writer = TcpStream::connect(addr)?;
-        writer.set_read_timeout(Some(timeout))?;
-        writer.set_write_timeout(Some(timeout))?;
-        let client = Client::handshake(writer)?;
-        client.set_timeout(None)?;
-        Ok(client)
+        let until = Instant::now() + timeout;
+        let mut last = io::Error::new(io::ErrorKind::InvalidInput, "no address to connect to");
+        for addr in addr.to_socket_addrs()? {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+            }
+            match TcpStream::connect_timeout(&addr, left) {
+                Ok(writer) => {
+                    // A HELLO fits in an empty send buffer, so writing it
+                    // does not wait; this only bounds the worst case.
+                    writer.set_write_timeout(Some(left))?;
+                    let client = Client::handshake(writer, Some(until))?;
+                    client.set_timeout(None)?;
+                    return Ok(client);
+                }
+                Err(e) => last = e,
+            }
+        }
+        Err(last.into())
     }
 
     /// How long to wait on the server before failing; `None` waits forever.
@@ -166,23 +183,41 @@ impl Client {
     /// Sends `request` and reads its response; an `ERROR` response becomes
     /// [`ClientError::Server`].
     fn call(&mut self, request: &Request) -> Result<Response, ClientError> {
+        self.call_by(request, None)
+    }
+
+    /// [`Client::call`], reading the response by `until` if given.
+    fn call_by(
+        &mut self,
+        request: &Request,
+        until: Option<Instant>,
+    ) -> Result<Response, ClientError> {
         let frame = request.encode();
         if let Err(e) = write_frame(&mut self.writer, &frame) {
             // The server may have refused us and closed: its error is
             // worth more than the broken pipe.
-            return match self.read() {
+            return match self.read_by(until) {
                 Ok(Response::Error { code, message }) => Err(ClientError::Server { code, message }),
                 _ => Err(ClientError::Io(e)),
             };
         }
-        match self.read()? {
+        match self.read_by(until)? {
             Response::Error { code, message } => Err(ClientError::Server { code, message }),
             response => Ok(response),
         }
     }
 
-    fn read(&mut self) -> Result<Response, ClientError> {
-        let frame = match read_frame(&mut self.reader) {
+    /// Reads one response, failing once `until` has passed if given.
+    fn read_by(&mut self, until: Option<Instant>) -> Result<Response, ClientError> {
+        let read = match until {
+            None => read_frame(&mut self.reader),
+            Some(until) => read_frame(&mut Deadline {
+                reader: &mut self.reader,
+                socket: &self.writer,
+                until,
+            }),
+        };
+        let frame = match read {
             Ok(Some(frame)) => frame,
             Ok(None) | Err(FrameError::Truncated) => return Err(ClientError::Closed),
             Err(FrameError::Io(e)) => return Err(ClientError::Io(e)),
@@ -194,4 +229,25 @@ impl Client {
 
 fn unexpected(response: &Response) -> ClientError {
     ClientError::Protocol(format!("unexpected response {response:?}"))
+}
+
+/// Reads with one deadline for every read a frame takes: each read waits
+/// only for what is left of it, so a server that answers a byte at a
+/// time cannot stretch it (issue #97, review S1).
+struct Deadline<'a> {
+    reader: &'a mut BufReader<TcpStream>,
+    /// The same socket as `reader`'s: its read timeout is the socket's.
+    socket: &'a TcpStream,
+    until: Instant,
+}
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.socket.set_read_timeout(Some(left))?;
+        self.reader.read(buf)
+    }
 }

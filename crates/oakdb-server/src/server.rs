@@ -618,16 +618,20 @@ fn admit<F: Fs + 'static>(
     // Turned away like a client past the limit, with the same code: the
     // client cannot tell the two apart, and need not (design 0031 Q1).
     eprintln!("oakdb: no thread for {peer}: {e}");
-    if let Ok(stream) = Arc::try_unwrap(stream) {
-        let message = format!("too many connections (no thread for another: {e})");
-        refuse_with(
-            spawn,
-            lingering,
-            stream,
-            code::TOO_MANY_CONNECTIONS,
-            message,
-        );
-    }
+    let Ok(stream) = Arc::try_unwrap(stream) else {
+        // A `Spawn` that kept the closure though it failed: the socket
+        // closes when the closure goes, without a word (review S3).
+        eprintln!("oakdb: could not tell {peer} why: the socket is still shared");
+        return;
+    };
+    let message = format!("too many connections (no thread for another: {e})");
+    refuse_with(
+        spawn,
+        lingering,
+        stream,
+        code::TOO_MANY_CONNECTIONS,
+        message,
+    );
 }
 
 /// Sends `0x49` to every client already waiting in the system's queue, so
@@ -700,11 +704,24 @@ fn refuse_with(
         // send a reset, which can wipe out the error before the client
         // reads it (issue #97): read off what has come, as below.
     }
+    // At most MAX_DRAIN bytes: a client that keeps sending must not hold
+    // the accepting thread (review P9). What comes after the reading off
+    // can still meet a reset (design 0031, a known limit).
     if stream.set_nonblocking(true).is_ok() {
         let mut sink = [0u8; 4096];
-        while matches!((&*stream).read(&mut sink), Ok(n) if n > 0) {}
+        let mut drained = 0;
+        while drained < MAX_DRAIN {
+            match (&*stream).read(&mut sink) {
+                Ok(n) if n > 0 => drained += n,
+                _ => break,
+            }
+        }
     }
 }
+
+/// How much a refusal reads off a socket it cannot linger on: a HELLO and
+/// more, far less than a client could keep sending.
+const MAX_DRAIN: usize = 64 * 1024;
 
 /// One of the `max_connections` seats, given back when dropped.
 struct Slot<F: Fs> {

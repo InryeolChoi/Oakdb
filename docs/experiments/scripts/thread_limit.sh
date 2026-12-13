@@ -4,10 +4,14 @@
 T=${T:?set T to a scratch directory}
 # net_load with --driver async (PR #91).
 LOAD=${LOAD:?set LOAD to net_load}
-OUT=$T/runs.csv
+OUT=$T/${OUT:-runs.csv}
+ROUNDS=${ROUNDS:-1 2 3}
+# The two builds of a pair, in the order odd rounds run them; even rounds swap.
+PAIR=${PAIR:-before after}
+set -- $PAIR; FIRST=$1; SECOND=$2
 echo "round,build,clients,took_s,finished,connect_failures,rejected,connect_retries,per_second,no_thread_logs,refused_logs,orphans_at_60s,load1" > $OUT
-for r in 1 2 3; do
-  for build in $([ $((r%2)) = 1 ] && echo "before after" || echo "after before"); do
+for r in $ROUNDS; do
+  for build in $([ $((r%2)) = 1 ] && echo "$FIRST $SECOND" || echo "$SECOND $FIRST"); do
     D=$(mktemp -d $T/x.XXXX)
     ( sleep 200; echo stop ) | $T/bin-$build/net_server --server threads --system oak --fs disk --port 0 --max-connections 11000 --preload 1000 --hot 100 --data $D > $T/s.out 2> $T/s.err &
     sleep 2; PORT=$(head -1 $T/s.out | sed 's/port=//'); SPID=$(pgrep -n net_server)

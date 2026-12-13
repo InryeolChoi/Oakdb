@@ -13,7 +13,6 @@
 //! omission, Q4).
 
 use std::fmt::Write as _;
-use std::io;
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -634,7 +633,7 @@ pub fn connect_retrying(addr: SocketAddr) -> (Result<Client, ClientError>, u64) 
     connect_retrying_within(addr, HANDSHAKE_TIMEOUT)
 }
 
-/// How long a client waits for the server's READY (issue #97).
+/// How long a client waits to connect and hear READY (issue #97).
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// [`connect_retrying`], giving up on a handshake after `timeout`.
@@ -648,16 +647,10 @@ fn connect_retrying_within(
             // Let in, or turned away by the server: trying again changes
             // nothing.
             r @ (Ok(_) | Err(ClientError::Server { .. })) => return (r, retries),
-            // Let in and never answered: trying again would wait as long
-            // again, up to CONNECT_TRIES times (issue #97).
-            Err(ClientError::Io(e))
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                ) =>
-            {
-                return (Err(ClientError::Io(e)), retries)
-            }
+            // The whole timeout spent, on connecting or on the handshake:
+            // trying again would wait as long again, up to CONNECT_TRIES
+            // times (issue #97, review P6).
+            Err(e) if e.is_timeout() => return (Err(e), retries),
             Err(e) if retries >= CONNECT_TRIES => return (Err(e), retries),
             Err(_) => {
                 retries += 1;
@@ -712,7 +705,7 @@ fn client(
             drop(client);
             while !stop.load(Ordering::Acquire) {
                 let sent = Instant::now();
-                let ok = Client::connect(config.addr).is_ok();
+                let ok = Client::connect_timeout(config.addr, HANDSHAKE_TIMEOUT).is_ok();
                 let answered = Instant::now();
                 if !ok {
                     counted.errors += 1;
@@ -780,7 +773,7 @@ fn extra(config: &LoadConfig, window: Window, stop: &AtomicBool) -> (u64, u64) {
     sleep_until(window.from);
     while !stop.load(Ordering::Acquire) {
         let tried = Instant::now();
-        match Client::connect(config.addr) {
+        match Client::connect_timeout(config.addr, HANDSHAKE_TIMEOUT) {
             Err(ClientError::Server { code: c, .. }) if c == code::TOO_MANY_CONNECTIONS => {
                 rejected += 1;
                 reject_us += micros(tried.elapsed());
@@ -795,7 +788,7 @@ fn extra(config: &LoadConfig, window: Window, stop: &AtomicBool) -> (u64, u64) {
 
 /// What the hot counters add up to, read by a client of its own.
 fn hot_sum(addr: SocketAddr) -> Option<u64> {
-    let mut client = Client::connect(addr).ok()?;
+    let mut client = Client::connect_timeout(addr, HANDSHAKE_TIMEOUT).ok()?;
     match client.query("SELECT n FROM h").ok()? {
         Output::Rows { rows, .. } => Some(
             rows.iter()
