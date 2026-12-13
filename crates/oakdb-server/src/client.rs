@@ -38,6 +38,17 @@ impl fmt::Display for ClientError {
     }
 }
 
+impl ClientError {
+    /// Whether the server did not answer in time. A read that times out
+    /// is `WouldBlock` on Linux and macOS (`EAGAIN`) and `TimedOut`
+    /// elsewhere; a connection that times out is `TimedOut` (review S2,
+    /// ADR 0003).
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, ClientError::Io(e)
+            if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock))
+    }
+}
+
 impl std::error::Error for ClientError {}
 
 impl From<io::Error> for ClientError {

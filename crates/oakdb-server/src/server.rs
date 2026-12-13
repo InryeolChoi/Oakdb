@@ -1269,6 +1269,20 @@ mod tests {
         Err(io::Error::from(io::ErrorKind::WouldBlock))
     }
 
+    /// A [`Spawn`] that has no thread for a client's connection but can
+    /// still start the small thread a refusal lingers on.
+    fn no_connection_thread(
+        name: String,
+        stack: usize,
+        run: Box<dyn FnOnce() + Send>,
+    ) -> io::Result<()> {
+        if stack == CONNECTION_STACK {
+            return no_thread(name, stack, run);
+        }
+        spawn_thread(name, stack, run)
+    }
+
+    /// The server's state for a test, on a simulated disk.
     fn shared_for(max_connections: usize) -> Arc<Shared<oakdb::fs::sim::SimFs>> {
         Arc::new(Shared {
             db: Db::open_with(oakdb::fs::sim::SimFs::new(), "/oak").unwrap(),
@@ -1293,31 +1307,93 @@ mod tests {
     /// thread can be had to linger on the socket either.
     #[test]
     fn a_client_with_no_thread_to_serve_it_hears_0x45_and_its_seat_comes_back() {
-        use crate::protocol::write_frame;
-
         let shared = shared_for(10);
         let lingering = Arc::new(AtomicUsize::new(0));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = client_saying_hello(&listener);
+        let (server, peer) = hello_waiting(&listener);
+
+        admit(&shared, &lingering, server, peer, no_thread);
+
+        assert_refused(&mut client, "no thread");
+        assert_eq!(shared.active.load(Ordering::Acquire), 0);
+        assert_eq!(lingering.load(Ordering::Acquire), 0);
+    }
+
+    /// Review P2: no thread for the connection, but one to linger on the
+    /// refusal. The turn to linger comes back once the client has gone.
+    #[test]
+    fn a_client_with_no_thread_hears_0x45_when_the_refusal_can_linger() {
+        let shared = shared_for(10);
+        let lingering = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = client_saying_hello(&listener);
+        let (server, peer) = hello_waiting(&listener);
+
+        admit(&shared, &lingering, server, peer, no_connection_thread);
+
+        assert_refused(&mut client, "no thread");
+        assert_eq!(shared.active.load(Ordering::Acquire), 0);
+        drop(client);
+        let deadline = Instant::now() + LINGER * 3;
+        while lingering.load(Ordering::Acquire) != 0 {
+            assert!(Instant::now() < deadline, "the turn to linger came back");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Review P2: past the connection limit, with no thread to linger on
+    /// the refusal either. The client still hears the limit.
+    #[test]
+    fn a_client_past_the_limit_hears_0x45_with_no_thread_to_linger_on() {
+        let shared = shared_for(0);
+        let lingering = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = client_saying_hello(&listener);
+        let (server, peer) = hello_waiting(&listener);
+
+        admit(&shared, &lingering, server, peer, no_thread);
+
+        assert_refused(&mut client, "max 0");
+        assert_eq!(shared.active.load(Ordering::Acquire), 0);
+        assert_eq!(lingering.load(Ordering::Acquire), 0);
+    }
+
+    /// A client of `listener` that has said HELLO.
+    fn client_saying_hello(listener: &TcpListener) -> TcpStream {
+        use crate::protocol::write_frame;
+
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         client
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         write_frame(&mut client, &Request::Hello { version: VERSION }.encode()).unwrap();
+        client
+    }
+
+    /// Accepts the next client once its HELLO is in the server's socket,
+    /// unread: the case where closing without reading sends a reset
+    /// (review S10: waiting for it, not sleeping).
+    fn hello_waiting(listener: &TcpListener) -> (TcpStream, SocketAddr) {
         let (server, peer) = listener.accept().unwrap();
-        // The HELLO is in the server's socket before it is turned away.
-        thread::sleep(Duration::from_millis(50));
+        server
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut first = [0u8; 1];
+        assert_eq!(server.peek(&mut first).unwrap(), 1);
+        server.set_read_timeout(None).unwrap();
+        (server, peer)
+    }
 
-        admit(&shared, &lingering, server, peer, no_thread);
-
-        match read_frame(&mut client).map(|f| f.map(Response::decode)) {
+    /// Reads `ERROR 0x45` whose message has `says` in it.
+    fn assert_refused(client: &mut TcpStream, says: &str) {
+        match read_frame(client).map(|f| f.map(Response::decode)) {
             Ok(Some(Ok(Response::Error { code, message }))) => {
                 assert_eq!(code, code::TOO_MANY_CONNECTIONS);
-                assert!(message.contains("no thread"), "{message}");
+                assert!(message.contains(says), "{message}");
             }
             other => panic!("expected ERROR 0x45, got {other:?}"),
         }
-        assert_eq!(shared.active.load(Ordering::Acquire), 0);
-        assert_eq!(lingering.load(Ordering::Acquire), 0);
     }
 
     #[test]
