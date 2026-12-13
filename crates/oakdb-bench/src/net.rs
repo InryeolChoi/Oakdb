@@ -630,9 +630,20 @@ pub fn cpu_us() -> u64 {
 /// Connects to `addr`, trying again on a failure for up to about 2 s, and
 /// says how many times it tried again.
 pub fn connect_retrying(addr: SocketAddr) -> (Result<Client, ClientError>, u64) {
+    connect_retrying_within(addr, HANDSHAKE_TIMEOUT)
+}
+
+/// How long a client waits for the server's READY (issue #97).
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// [`connect_retrying`], giving up on a handshake after `timeout`.
+fn connect_retrying_within(
+    addr: SocketAddr,
+    timeout: Duration,
+) -> (Result<Client, ClientError>, u64) {
     let mut retries = 0;
     loop {
-        match Client::connect(addr) {
+        match Client::connect_timeout(addr, timeout) {
             // Let in, or turned away by the server: trying again changes
             // nothing.
             r @ (Ok(_) | Err(ClientError::Server { .. })) => return (r, retries),
@@ -888,5 +899,39 @@ pub fn run_load(config: &LoadConfig) -> LoadOutcome {
             .then(|| hot_sum(config.addr))
             .flatten(),
         little,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    /// Issue #97: a server that let a client in and never answered kept
+    /// the load generator waiting forever. A handshake that times out is
+    /// not tried again: that would wait up to `CONNECT_TRIES` times as long.
+    #[test]
+    fn a_handshake_that_times_out_is_not_tried_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Accepts everyone and answers no one.
+        thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Ok((s, _)) = listener.accept() {
+                held.push(s);
+            }
+        });
+
+        let (done, outcome) = mpsc::channel();
+        thread::spawn(move || {
+            let (result, retries) = connect_retrying_within(addr, Duration::from_millis(200));
+            let _ = done.send((result.is_err(), retries));
+        });
+        let (failed, retries) = outcome
+            .recv_timeout(Duration::from_secs(10))
+            .expect("came back within 10 s");
+        assert!(failed);
+        assert_eq!(retries, 0);
     }
 }

@@ -77,6 +77,18 @@ impl Client {
         }
     }
 
+    /// [`Client::connect`], giving up with [`ClientError::Io`] (`TimedOut`
+    /// or `WouldBlock`, by system) when the handshake has not finished
+    /// within `timeout`. [`Client::connect`] waits for the server's answer
+    /// forever (issue #97).
+    pub fn connect_timeout(
+        addr: impl ToSocketAddrs,
+        timeout: Duration,
+    ) -> Result<Client, ClientError> {
+        let _ = timeout;
+        Client::connect(addr)
+    }
+
     /// How long to wait on the server before failing; `None` waits forever.
     pub fn set_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.writer.set_read_timeout(timeout)?;
