@@ -552,11 +552,10 @@ fn accept<F: Fs + 'static>(
             refuse(lingering, stream, code::NOT_ALLOWED, message);
             continue;
         }
-        if !admit(shared, lingering, stream, peer, spawn_thread) {
-            // Out of threads: the next client would find none either, so
-            // wait as when `accept` fails instead of spinning (issue #97).
-            thread::sleep(Duration::from_millis(10));
-        }
+        // No pause after a client finds no thread: `accept` sleeps while
+        // nobody comes, and a pause only fills the system's queue, where
+        // clients are refused without a word (experiment 0022).
+        admit(shared, lingering, stream, peer, spawn_thread);
     }
 }
 
@@ -575,15 +574,14 @@ fn spawn_thread(name: String, stack: usize, run: Box<dyn FnOnce() + Send>) -> io
 }
 
 /// Gives a client that is let in a seat and a thread of its own, or turns
-/// it away. Returns `false` when no thread could be had.
+/// it away.
 fn admit<F: Fs + 'static>(
     shared: &Arc<Shared<F>>,
     lingering: &Arc<AtomicUsize>,
     stream: TcpStream,
     peer: SocketAddr,
     spawn: Spawn,
-) -> bool
-where
+) where
     Db<F>: Send + Sync,
 {
     let Some(slot) = Slot::take(shared) else {
@@ -597,7 +595,7 @@ where
             code::TOO_MANY_CONNECTIONS,
             message,
         );
-        return true;
+        return;
     };
     // Shared with the thread, so that the socket is still here to say
     // why if no thread can be had.
@@ -614,7 +612,7 @@ where
         }),
     );
     let Err(e) = spawned else {
-        return true;
+        return;
     };
     // The closure was dropped with its seat and its share of the socket.
     // Turned away like a client past the limit, with the same code: the
@@ -630,7 +628,6 @@ where
             message,
         );
     }
-    false
 }
 
 /// Sends `0x49` to every client already waiting in the system's queue, so
@@ -1310,7 +1307,7 @@ mod tests {
         // The HELLO is in the server's socket before it is turned away.
         thread::sleep(Duration::from_millis(50));
 
-        assert!(!admit(&shared, &lingering, server, peer, no_thread));
+        admit(&shared, &lingering, server, peer, no_thread);
 
         match read_frame(&mut client).map(|f| f.map(Response::decode)) {
             Ok(Some(Ok(Response::Error { code, message }))) => {
