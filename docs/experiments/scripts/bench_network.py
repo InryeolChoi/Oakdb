@@ -6,7 +6,7 @@ only.
 Run from the repository root, with nothing else running (design 0029 G3):
 
     python3 docs/experiments/scripts/bench_network.py curve  <csv> [rounds] [plan] [--force]
-    python3 docs/experiments/scripts/bench_network.py open   <csv> [rounds] [--force]
+    python3 docs/experiments/scripts/bench_network.py open   <csv> [rounds] [--out <csv>] [--force]
     python3 docs/experiments/scripts/bench_network.py costs  <csv> [rounds] [--force]
     python3 docs/experiments/scripts/bench_network.py claims <csv> [rounds] [--force]
     python3 docs/experiments/scripts/bench_network.py report <csv>... [--svg <prefix>]
@@ -16,7 +16,8 @@ Run from the repository root, with nothing else running (design 0029 G3):
 CI runners, or `netem` for the Linux loopback with a delay) `rounds` times
 (10), the settings of a point taking turns in an order that flips every
 round. `open` runs 64 clients in the open loop at 50, 80 and 95% of the
-closed loop's best N1 rate in the CSV (design 0029 Q4). `costs` reads the
+closed loop's 64-client N1 rate in the CSV (design 0029 Q4), writing to
+the same CSV or to the one --out names. `costs` reads the
 server's memory, threads and descriptors with 0 to 512 idle clients and
 times connecting one after another (5 rounds, Q1). `claims` runs the
 hypotheses written down before measuring (design 0029 Q11) with their A/A
@@ -249,21 +250,29 @@ def curve(path, rounds, plan):
                     show(row, r)
 
 
-def open_loop(path, rounds):
-    """64 clients at 50, 80 and 95% of the best closed-loop N1 rate (Q4)."""
+OPEN_CLIENTS = 64
+
+
+def open_loop(path, rounds, out_path=None):
+    """64 clients at 50, 80 and 95% of the closed-loop N1 rate of 64 clients
+    (Q4). The rate of the same 64: the best of any client count (512's) is
+    more than 64 clients can send, so every share was past the server's
+    limit and the open loop measured only its queue (benchmark 0013, F1)."""
     rows = [r for r in bc.read([path]) if r["kind"] == "curve" and r["workload"] == "n1"
-            and r["system"] == "oak" and r["fs"] == "disk"]
+            and r["system"] == "oak" and r["fs"] == "disk"
+            and int(r["clients"]) == OPEN_CLIENTS]
     if not rows:
-        sys.exit("run the curve first: the open loop's rates come from it")
-    best = max(statistics.median(float(r["per_second"]) for r in rows if r["clients"] == c)
-               for c in {r["clients"] for r in rows})
+        sys.exit(f"run the curve first: the open loop's rates come from its "
+                 f"{OPEN_CLIENTS}-client N1 point")
+    best = statistics.median(float(r["per_second"]) for r in rows)
+    print(f"open loop: {OPEN_CLIENTS} clients, closed-loop rate {best:.0f}/s", flush=True)
     build()
-    out = Writer(path)
+    out = Writer(out_path or path)
     for share in [0.5, 0.8, 0.95]:
         for r in range(rounds):
             for mode, rate in ([("open", best * share), ("closed", None)] if r % 2 == 0
                                else [("closed", None), ("open", best * share)]):
-                row = once("oak", "n1", 64, seed=r + 1, mode=mode, rate=rate)
+                row = once("oak", "n1", OPEN_CLIENTS, seed=r + 1, mode=mode, rate=rate)
                 out.write("open", f"{share:.2f}", r, row)
                 show(row, r)
 
@@ -557,8 +566,13 @@ def main():
         gate(force)
         curve(args[1], int(args[2]) if len(args) > 2 else 10, args[3] if len(args) > 3 else "main")
     elif cmd == "open":
+        out = None
+        if "--out" in args:
+            at = args.index("--out")
+            out = args[at + 1]
+            args = args[:at] + args[at + 2:]
         gate(force)
-        open_loop(args[1], int(args[2]) if len(args) > 2 else 10)
+        open_loop(args[1], int(args[2]) if len(args) > 2 else 10, out)
     elif cmd == "costs":
         gate(force)
         costs(args[1], int(args[2]) if len(args) > 2 else 5)
