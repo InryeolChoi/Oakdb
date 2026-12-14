@@ -71,6 +71,12 @@ pub const FD_MARGIN: u64 = 64;
 /// transaction unless told otherwise (design 0025 Q5).
 pub const DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// [`Config::handshake_timeout`] by default: MySQL's `connect_timeout`.
+pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// [`Config::write_timeout`] by default: MySQL's `net_write_timeout`.
+pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// How old a transaction gets before the server logs a warning about it,
 /// unless told otherwise (design 0025 Q7).
 pub const DEFAULT_LONG_TRANSACTION_WARNING: Duration = Duration::from_secs(5 * 60);
@@ -135,6 +141,16 @@ pub struct Config {
     /// default: such a connection holds a seat and a small stack but
     /// nothing of the engine's, and pools keep connections open on purpose.
     pub idle_timeout: Option<Duration>,
+    /// How long a new connection has to finish its HELLO, from the
+    /// moment it is taken: one deadline, however the bytes come. Past it
+    /// the server answers [`code::HANDSHAKE`] and closes (issue #103,
+    /// design 0032 Q1, Q2). `None` or zero: no limit.
+    pub handshake_timeout: Option<Duration>,
+    /// How long one write of a response may make no progress, because the
+    /// client does not read, before the server gives up and closes,
+    /// rolling back an open transaction (design 0032 Q3, Q4). It applies
+    /// inside a transaction and out. `None` or zero: no limit.
+    pub write_timeout: Option<Duration>,
     /// A transaction this old gets one warning in the log, saying it holds
     /// old pages and conflict records. `None` or zero: no warning.
     pub long_transaction_warning: Option<Duration>,
@@ -180,6 +196,8 @@ impl Default for Config {
             max_connections: DEFAULT_MAX_CONNECTIONS,
             idle_in_transaction_timeout: Some(DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT),
             idle_timeout: None,
+            handshake_timeout: Some(DEFAULT_HANDSHAKE_TIMEOUT),
+            write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
             long_transaction_warning: Some(DEFAULT_LONG_TRANSACTION_WARNING),
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
             io: Io::Thread,
