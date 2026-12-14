@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! cargo run --release -p oakdb-bench --bin net_server -- \
-//!     [--server threads] [--system oak|sqlite-s1|sqlite-s2] [--fs disk|nosync] [--port 0] \
+//!     [--server threads|async] [--async-workers <n>] [--system oak|sqlite-s1|sqlite-s2] [--fs disk|nosync] [--port 0] \
 //!     [--max-connections 512] [--preload 10000] [--hot 16] [--data <dir>]
 //! ```
 //!
@@ -24,12 +24,14 @@ use std::time::Duration;
 
 use oakdb::fs::{Fs, StdFs};
 use oakdb::{Db, Stats};
-use oakdb_bench::net::{cpu_us, preload_oak};
+use oakdb_bench::net::{context_switches, cpu_us, preload_oak};
 use oakdb_bench::sqlite_server::{Setup, SqliteServer};
 use oakdb_bench::NoSyncFs;
-use oakdb_server::server::{Config, Monitor, Server, ShutdownHandle};
+use oakdb_server::server::{Config, Io, Monitor, Server, ShutdownHandle};
 
 struct Args {
+    io: Io,
+    async_workers: Option<usize>,
     system: String,
     fs: String,
     port: u16,
@@ -41,6 +43,8 @@ struct Args {
 
 fn parse() -> Result<Args, String> {
     let mut a = Args {
+        io: Io::Thread,
+        async_workers: None,
         system: "oak".into(),
         fs: "disk".into(),
         port: 0,
@@ -54,12 +58,14 @@ fn parse() -> Result<Args, String> {
         let mut value = || it.next().ok_or(format!("{flag} needs a value"));
         let number = |v: String| v.parse::<usize>().map_err(|e| format!("{v}: {e}"));
         match flag.as_str() {
-            // How the server runs connections: one thread each. Ticket 28
-            // adds another to compare against (design 0029 Q12).
+            // How the server runs connections: one thread each, or tasks
+            // on a few worker threads (issue #66, design 0030 Q5).
             "--server" => match value()?.as_str() {
-                "threads" => {}
+                "threads" => a.io = Io::Thread,
+                "async" => a.io = Io::Async,
                 other => return Err(format!("unknown --server {other}")),
             },
+            "--async-workers" => a.async_workers = Some(number(value()?)?),
             "--system" => a.system = value()?,
             "--fs" => a.fs = value()?,
             "--port" => a.port = number(value()?)? as u16,
@@ -119,7 +125,7 @@ fn stats_line(stats: &Stats, connections: usize) -> String {
     let sizes: Vec<String> = stats.batch_sizes.iter().map(u64::to_string).collect();
     format!(
         "stats commits={} conflicts={} batches={} wal_syncs={} largest_batch={} \
-         batch_sizes={} connections={connections} server_cpu_us={}",
+         batch_sizes={} connections={connections} server_cpu_us={} server_csw={}",
         stats.commits,
         stats.conflicts,
         stats.batches,
@@ -127,6 +133,7 @@ fn stats_line(stats: &Stats, connections: usize) -> String {
         stats.largest_batch,
         sizes.join(";"),
         cpu_us(),
+        context_switches(),
     )
 }
 
@@ -140,6 +147,8 @@ fn serve_oak<F: Fs + 'static>(
     let config = Config::default().with(|c| {
         c.port = args.port;
         c.max_connections = args.max_connections;
+        c.io = args.io;
+        c.async_workers = args.async_workers;
     });
     let server = Server::bind_with(db, config, handle.clone())?;
     let monitor: Monitor<F> = server.monitor();

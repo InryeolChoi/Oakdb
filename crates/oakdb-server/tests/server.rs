@@ -2,6 +2,9 @@
 //! server bound to port 0 on a real database, clients connecting over
 //! loopback TCP and running SQL.
 
+#[macro_use]
+mod both;
+
 use std::io::Read;
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
@@ -22,10 +25,12 @@ use oakdb_server::rlimit::raise_fd_limit;
 use oakdb_server::server::{Config, Server};
 use oakdb_sql::{execute, Output, Value};
 
+both_io! {
+
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 fn config() -> Config {
-    Config::default().with(|c| c.port = 0)
+    io_config().with(|c| c.port = 0)
 }
 
 fn start<F>(db: Db<F>, config: Config) -> SocketAddr
@@ -782,4 +787,5 @@ fn each_error_group_comes_back_with_its_code_and_the_connection_goes_on() {
             "after {sql}"
         );
     }
+}
 }

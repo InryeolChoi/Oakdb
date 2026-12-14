@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use oakdb::fs::Fs;
-use oakdb::{Db, Txn};
+use oakdb::{CommitTicket, Db, DbHandle, TxnOn};
 
 use crate::catalog::{self, Column, Table};
 use crate::encoding::{decode_row, encode_row, row_key, row_range};
@@ -18,11 +18,22 @@ use crate::{Output, SqlError, Value};
 /// committing, which throws away everything the statement wrote: a
 /// statement takes effect whole or not at all.
 pub(crate) fn run<F: Fs>(db: &Db<F>, statement: Statement) -> Result<Output, SqlError> {
-    let mut txn = db.begin();
+    let (output, ticket) = start(db, statement)?;
+    ticket.wait()?;
+    Ok(output)
+}
+
+/// Runs `statement` as [`run`] does, up to its commit, which it sends
+/// without waiting: the output, and the ticket the commit's answer comes
+/// to (issue #66, design 0030 Q3).
+pub(crate) fn start<H: DbHandle>(
+    db: H,
+    statement: Statement,
+) -> Result<(Output, CommitTicket), SqlError> {
+    let mut txn = TxnOn::begin(db);
     let output = apply(&mut txn, statement)?;
     // A SELECT wrote nothing, so its commit writes nothing either.
-    txn.commit()?;
-    Ok(output)
+    Ok((output, txn.submit()))
 }
 
 /// Runs `statement` inside `txn`, which the caller commits or drops.
@@ -32,7 +43,10 @@ pub(crate) fn run<F: Fs>(db: &Db<F>, statement: Statement) -> Result<Output, Sql
 /// BEGIN only the failed statement is undone. The writes themselves can
 /// then fail only if the engine stopped, and a stopped engine commits
 /// nothing.
-pub(crate) fn apply<F: Fs>(txn: &mut Txn<'_, F>, statement: Statement) -> Result<Output, SqlError> {
+pub(crate) fn apply<H: DbHandle>(
+    txn: &mut TxnOn<H>,
+    statement: Statement,
+) -> Result<Output, SqlError> {
     Ok(match statement {
         Statement::CreateTable { name, columns } => create_table(txn, name, columns)?,
         Statement::Insert {
@@ -54,8 +68,8 @@ pub(crate) fn apply<F: Fs>(txn: &mut Txn<'_, F>, statement: Statement) -> Result
     })
 }
 
-fn create_table<F: Fs>(
-    txn: &mut Txn<'_, F>,
+fn create_table<H: DbHandle>(
+    txn: &mut TxnOn<H>,
     name: String,
     defs: Vec<ColumnDef>,
 ) -> Result<Output, SqlError> {
@@ -112,8 +126,8 @@ fn create_table<F: Fs>(
     Ok(Output::Done)
 }
 
-fn insert<F: Fs>(
-    txn: &mut Txn<'_, F>,
+fn insert<H: DbHandle>(
+    txn: &mut TxnOn<H>,
     table: &str,
     columns: Option<Vec<String>>,
     rows: Vec<Vec<Value>>,
@@ -183,8 +197,8 @@ fn check_row(table: &Table, row: &[Value]) -> Result<(), SqlError> {
 /// Scans the primary keys the plan's range holds (design 0019) and keeps
 /// the rows its filter makes true. `WHERE pk = v` is a range of one key,
 /// so it runs the same way.
-fn select<F: Fs>(
-    txn: &Txn<'_, F>,
+fn select<H: DbHandle>(
+    txn: &TxnOn<H>,
     table: &str,
     columns: Option<Vec<String>>,
     filter: Option<Expr>,
@@ -219,8 +233,8 @@ fn select<F: Fs>(
 /// shared, a write exclusively), and it changes each row once even when
 /// its new primary key lies ahead of the scan (the Halloween problem,
 /// section 1).
-fn update<F: Fs>(
-    txn: &mut Txn<'_, F>,
+fn update<H: DbHandle>(
+    txn: &mut TxnOn<H>,
     table: &str,
     assignments: Vec<(String, Expr)>,
     filter: Option<Expr>,
@@ -294,8 +308,8 @@ fn assign(assignments: &[Assignment], old: &[Value]) -> Result<Vec<Value>, SqlEr
 /// fine, whatever order the rows move in. A new key is a duplicate if
 /// another changed row gets it too, or if a row stays under it: one the
 /// statement did not match, or one it did that keeps its key.
-fn no_duplicate_keys<F: Fs>(
-    txn: &Txn<'_, F>,
+fn no_duplicate_keys<H: DbHandle>(
+    txn: &TxnOn<H>,
     table: &Table,
     changes: &[Change<'_>],
 ) -> Result<(), SqlError> {
@@ -321,8 +335,8 @@ fn no_duplicate_keys<F: Fs>(
 }
 
 /// Deletes the rows WHERE matches, collected first as UPDATE does.
-fn delete<F: Fs>(
-    txn: &mut Txn<'_, F>,
+fn delete<H: DbHandle>(
+    txn: &mut TxnOn<H>,
     table: &str,
     filter: Option<Expr>,
 ) -> Result<Output, SqlError> {
@@ -348,7 +362,11 @@ struct Matched {
 /// that key rather than one made again from the row, so that a row whose
 /// stored key and primary key disagree is never left behind. They are all
 /// held in memory at once (design 0022, section 1-1).
-fn matching<F: Fs>(txn: &Txn<'_, F>, table: &Table, plan: &Plan) -> Result<Vec<Matched>, SqlError> {
+fn matching<H: DbHandle>(
+    txn: &TxnOn<H>,
+    table: &Table,
+    plan: &Plan,
+) -> Result<Vec<Matched>, SqlError> {
     let mut rows = Vec::new();
     for entry in txn.scan(row_range(table.id, plan.range.clone())) {
         let (key, bytes) = entry?;
