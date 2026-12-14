@@ -14,7 +14,7 @@ use oakdb::Db;
 use oakdb_server::protocol::{
     command, read_frame, write_frame, FrameError, Request, Response, MAX_FRAME_LEN, VERSION,
 };
-use oakdb_server::server::{Config, Server};
+use oakdb_server::server::{Config, Io, Server};
 
 /// The system allocator, counting the bytes allocated now and at most.
 struct Counting;
@@ -75,12 +75,23 @@ fn a_claimed_length_does_not_reserve_memory_until_bytes_arrive() {
     let peak = PEAK.load(Ordering::SeqCst) - before;
     assert!(peak < MIB, "reading 11 bytes reserved {peak} bytes");
 
-    // A server: connections each claim 16 MiB and send nothing more. With
-    // the length trusted they would hold 16 MiB each, 512 MiB in all.
+    // Each server: connections each claim 16 MiB and send nothing more.
+    // With the length trusted they would hold 16 MiB each, 512 MiB in all.
+    // Both servers, one after the other: the allocator counts the whole
+    // process (issue #66, design 0030 Q6).
+    for io in [Io::Thread, Io::Async] {
+        a_server_holds_little_for_claimed_lengths(io);
+    }
+}
+
+fn a_server_holds_little_for_claimed_lengths(io: Io) {
     const CLIENTS: usize = 32;
     let server = Server::bind(
         Db::open_with(SimFs::new(), "/db").unwrap(),
-        Config::default().with(|c| c.port = 0),
+        Config::default().with(|c| {
+            c.port = 0;
+            c.io = io;
+        }),
     )
     .unwrap();
     let addr = server.local_addr();
@@ -103,12 +114,12 @@ fn a_claimed_length_does_not_reserve_memory_until_bytes_arrive() {
             s
         })
         .collect();
-    // Give every connection thread time to read its header and wait.
+    // Give every connection time to read its header and wait.
     thread::sleep(Duration::from_millis(500));
     let held = LIVE.load(Ordering::SeqCst).saturating_sub(before);
     assert!(
         held < 16 * MIB,
-        "{CLIENTS} connections that sent a header hold {} MiB",
+        "{io:?}: {CLIENTS} connections that sent a header hold {} MiB",
         held / MIB
     );
     drop(streams);

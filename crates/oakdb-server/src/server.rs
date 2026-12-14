@@ -27,6 +27,10 @@
 //! which is the final checkpoint. There is no list of connections, and no
 //! socket is shut from another thread: that could reset the connection
 //! and lose the `0x49` (Q5).
+//!
+//! With [`Io::Async`] each connection is a task on tokio's worker threads
+//! instead (issue #66, design 0030): see `async_server.rs`. The door, the
+//! seats, the codes and the shutdown's end are the ones here.
 
 use std::io::{self, BufReader, Read};
 use std::net::{self, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -37,8 +41,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use oakdb::fs::Fs;
-use oakdb::{Db, Stats};
-use oakdb_sql::Session;
+use oakdb::{Db, DbHandle, Stats};
+use oakdb_sql::{Output, Session, SessionOn, SqlError};
 
 use crate::allow::Allowlist;
 use crate::protocol::{
@@ -93,18 +97,18 @@ pub const SHUTTING_DOWN_MESSAGE: &str = "server is shutting down";
 /// is counted from then, not from the shutdown's start, so a connection
 /// that ends at the very end of the grace and margin still gets the final
 /// checkpoint.
-const RELEASE: Duration = Duration::from_secs(1);
+pub(crate) const RELEASE: Duration = Duration::from_secs(1);
 
 /// How long the handle keeps trying to wake the accepting thread.
 const WAKE_FOR: Duration = Duration::from_secs(10);
 
 /// How long a refused or broken connection is given to take its error
 /// before the socket closes.
-const LINGER: Duration = Duration::from_secs(1);
+pub(crate) const LINGER: Duration = Duration::from_secs(1);
 
 /// Refused connections that may linger at once, each on a small thread of
 /// its own. Past this a refusal closes at once, as before (review P3).
-const MAX_LINGERING: usize = 32;
+pub(crate) const MAX_LINGERING: usize = 32;
 
 /// Stack of a thread that only lingers on a refused connection.
 const LINGER_STACK: usize = 64 * 1024;
@@ -138,6 +142,26 @@ pub struct Config {
     /// go on to finish it before the server rolls it back and closes it
     /// with [`code::SHUTTING_DOWN`]. Zero rolls them back at once.
     pub shutdown_grace: Duration,
+    /// How connections are served: a thread each, or tasks on a few worker
+    /// threads (issue #66, design 0030 Q5).
+    pub io: Io,
+    /// Worker threads of [`Io::Async`]. `None`: one per CPU core.
+    pub async_workers: Option<usize>,
+}
+
+/// How the server serves its connections (issue #66, design 0030). Both
+/// speak the same protocol with the same limits and codes; only how a
+/// connection waits differs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Io {
+    /// A thread per connection, which sleeps in `read` while the client
+    /// thinks and in the commit while it syncs (ADR 0010).
+    #[default]
+    Thread,
+    /// A task per connection on tokio's worker threads. A connection that
+    /// waits, for its client or for a commit's sync, holds no thread.
+    Async,
 }
 
 impl Config {
@@ -158,6 +182,8 @@ impl Default for Config {
             idle_timeout: None,
             long_transaction_warning: Some(DEFAULT_LONG_TRANSACTION_WARNING),
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
+            io: Io::Thread,
+            async_workers: None,
         }
     }
 }
@@ -173,39 +199,43 @@ pub struct Server<F: Fs> {
     shared: Arc<Shared<F>>,
     /// Refused connections lingering now.
     lingering: Arc<AtomicUsize>,
+    io: Io,
+    async_workers: Option<usize>,
 }
 
-/// What every connection thread shares.
-struct Shared<F: Fs> {
-    db: Db<F>,
-    allow: Allowlist,
-    max_connections: usize,
-    active: AtomicUsize,
+/// What every connection shares.
+pub(crate) struct Shared<F: Fs> {
+    /// In an `Arc` so an async connection's session can hold it across
+    /// `.await` (design 0030 Q2).
+    pub(crate) db: Arc<Db<F>>,
+    pub(crate) allow: Allowlist,
+    pub(crate) max_connections: usize,
+    pub(crate) active: AtomicUsize,
     /// Set once the engine's stop is logged, to log it once.
-    stop_logged: AtomicBool,
-    idle_in_transaction: Option<Duration>,
-    idle: Option<Duration>,
-    long_transaction: Option<Duration>,
+    pub(crate) stop_logged: AtomicBool,
+    pub(crate) idle_in_transaction: Option<Duration>,
+    pub(crate) idle: Option<Duration>,
+    pub(crate) long_transaction: Option<Duration>,
     /// The shutdown flag, shared with every [`ShutdownHandle`].
-    stop: Arc<Stop>,
-    grace: Duration,
+    pub(crate) stop: Arc<Stop>,
+    pub(crate) grace: Duration,
     /// Connections closed with `0x49`, and the transactions rolled back
     /// with them.
-    closed: AtomicUsize,
-    rolled_back: AtomicUsize,
+    pub(crate) closed: AtomicUsize,
+    pub(crate) rolled_back: AtomicUsize,
 }
 
 impl<F: Fs> Shared<F> {
     /// When a connection is to be closed with `0x49`, once shutdown has
     /// started: at once outside a transaction, at the end of the grace
     /// inside one.
-    fn closes_at(&self, in_transaction: bool) -> Option<Instant> {
+    pub(crate) fn closes_at(&self, in_transaction: bool) -> Option<Instant> {
         let at = *self.stop.at.get()?;
         Some(if in_transaction { at + self.grace } else { at })
     }
 
     /// Whether a connection should now be closed with `0x49`.
-    fn shutting_down(&self, in_transaction: bool) -> bool {
+    pub(crate) fn shutting_down(&self, in_transaction: bool) -> bool {
         self.closes_at(in_transaction)
             .is_some_and(|at| Instant::now() >= at)
     }
@@ -245,14 +275,28 @@ impl<F: Fs> Monitor<F> {
 }
 
 /// When shutdown started, and where to knock to wake the accepting thread.
-#[derive(Debug, Default)]
-struct Stop {
+#[derive(Debug)]
+pub(crate) struct Stop {
     /// Set once, by the first [`ShutdownHandle::shutdown`].
-    at: OnceLock<Instant>,
+    pub(crate) at: OnceLock<Instant>,
     /// The listener's address, once the server is bound.
     wake: Mutex<Option<SocketAddr>>,
     /// Set once the accepting thread has stopped accepting.
     door_closed: AtomicBool,
+    /// Turns true when `at` is set: what async connections wait on, in
+    /// place of the knock and the tick (design 0030 Q6).
+    pub(crate) signal: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for Stop {
+    fn default() -> Self {
+        Stop {
+            at: OnceLock::new(),
+            wake: Mutex::new(None),
+            door_closed: AtomicBool::new(false),
+            signal: tokio::sync::watch::Sender::new(false),
+        }
+    }
 }
 
 /// Starts a server's graceful shutdown from any thread: the signal thread
@@ -276,6 +320,7 @@ impl ShutdownHandle {
         if self.stop.at.set(Instant::now()).is_err() {
             return;
         }
+        self.stop.signal.send_replace(true);
         let addr = *self
             .stop
             .wake
@@ -389,7 +434,7 @@ where
         Ok(Server {
             listener,
             shared: Arc::new(Shared {
-                db,
+                db: Arc::new(db),
                 allow: config.allow,
                 max_connections: config.max_connections,
                 active: AtomicUsize::new(0),
@@ -403,6 +448,8 @@ where
                 rolled_back: AtomicUsize::new(0),
             }),
             lingering: Arc::new(AtomicUsize::new(0)),
+            io: config.io,
+            async_workers: config.async_workers,
         })
     }
 
@@ -429,13 +476,32 @@ where
 
     /// Takes connections until the shutdown handle is pulled, then shuts
     /// down (design 0028) and says how that went.
+    ///
+    /// # Panics
+    ///
+    /// With [`Io::Async`], if the runtime's threads cannot be made.
     pub fn run(self) -> Shutdown {
         let Server {
             listener,
             shared,
             lingering,
+            io,
+            async_workers,
         } = self;
-        accept(&listener, &shared, &lingering);
+        // The async server's runtime runs its connections until they end,
+        // after the door closes too.
+        let (listener, runtime) = match io {
+            Io::Thread => {
+                accept(&listener, &shared, &lingering);
+                (Some(listener), None)
+            }
+            Io::Async => {
+                let runtime = crate::async_server::runtime(async_workers)
+                    .expect("the async server's runtime starts");
+                let listener = crate::async_server::accept(&runtime, listener, &shared, &lingering);
+                (listener, Some(runtime))
+            }
+        };
         shared.stop.door_closed.store(true, Ordering::Release);
         let at = *shared
             .stop
@@ -449,7 +515,9 @@ where
              waiting up to {}s for transactions",
             shared.grace.as_secs_f64()
         );
-        let turned_away = turn_away_waiting(&listener, &lingering);
+        let turned_away = listener
+            .as_ref()
+            .map_or(0, |listener| turn_away_waiting(listener, &lingering));
         // New clients are refused by the system from here on.
         drop(listener);
         if turned_away > 0 {
@@ -476,6 +544,21 @@ where
             took: Duration::ZERO,
         };
         if busy > 0 {
+            if let Some(runtime) = runtime {
+                // As the thread server's busy connections go on after this
+                // returns, so do these: the runtime stays until they end,
+                // so each still answers its statement and gets its 0x49.
+                let shared = Arc::clone(&shared);
+                let _ = thread::Builder::new()
+                    .name("oakdb runtime".into())
+                    .stack_size(LINGER_STACK)
+                    .spawn(move || {
+                        while shared.active.load(Ordering::Acquire) > 0 {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        runtime.shutdown_timeout(RELEASE);
+                    });
+            }
             eprintln!(
                 "oakdb: {busy} connections still running a statement; ending without the final \
                  checkpoint, and the next start replays the WAL"
@@ -487,8 +570,13 @@ where
         // gives its seat back; a monitor holds it for a moment too. That
         // moment is its own, not what is left of the grace and margin.
         let let_go_by = Instant::now() + RELEASE;
+        if let Some(runtime) = runtime {
+            // Every connection is gone; what is left are refusals
+            // lingering, which hold no database.
+            runtime.shutdown_timeout(RELEASE);
+        }
         let mut shared = shared;
-        let db = loop {
+        let mut db = loop {
             match Arc::try_unwrap(shared) {
                 Ok(only) => break Some(only.db),
                 Err(back) if Instant::now() < let_go_by => {
@@ -496,6 +584,19 @@ where
                     thread::sleep(Duration::from_millis(1));
                 }
                 Err(_) => break None,
+            }
+        };
+        // An async connection's session holds the database too, and lets go
+        // of it as its task ends.
+        let db = loop {
+            match db.map(Arc::try_unwrap) {
+                None => break None,
+                Some(Ok(only)) => break Some(only),
+                Some(Err(back)) if Instant::now() < let_go_by => {
+                    db = Some(back);
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Some(Err(_)) => break None,
             }
         };
         report.checkpoint = db.map(|db| db.close());
@@ -579,7 +680,7 @@ fn accept<F: Fs + 'static>(
 /// Sends `0x49` to every client already waiting in the system's queue, so
 /// they learn why instead of seeing the connection reset when the listener
 /// closes. Returns how many there were.
-fn turn_away_waiting(listener: &TcpListener, lingering: &Arc<AtomicUsize>) -> usize {
+pub(crate) fn turn_away_waiting(listener: &TcpListener, lingering: &Arc<AtomicUsize>) -> usize {
     if listener.set_nonblocking(true).is_err() {
         return 0;
     }
@@ -633,12 +734,12 @@ fn refuse(lingering: &Arc<AtomicUsize>, stream: TcpStream, code: u8, message: St
 }
 
 /// One of the `max_connections` seats, given back when dropped.
-struct Slot<F: Fs> {
-    shared: Arc<Shared<F>>,
+pub(crate) struct Slot<F: Fs> {
+    pub(crate) shared: Arc<Shared<F>>,
 }
 
 impl<F: Fs> Slot<F> {
-    fn take(shared: &Arc<Shared<F>>) -> Option<Self> {
+    pub(crate) fn take(shared: &Arc<Shared<F>>) -> Option<Self> {
         if shared.active.fetch_add(1, Ordering::AcqRel) >= shared.max_connections {
             shared.active.fetch_sub(1, Ordering::AcqRel);
             return None;
@@ -656,10 +757,10 @@ impl<F: Fs> Drop for Slot<F> {
 }
 
 /// One of the [`MAX_LINGERING`] turns to linger, given back when dropped.
-struct Lingering(Arc<AtomicUsize>);
+pub(crate) struct Lingering(Arc<AtomicUsize>);
 
 impl Lingering {
-    fn take(count: &Arc<AtomicUsize>) -> Option<Self> {
+    pub(crate) fn take(count: &Arc<AtomicUsize>) -> Option<Self> {
         if count.fetch_add(1, Ordering::AcqRel) >= MAX_LINGERING {
             count.fetch_sub(1, Ordering::AcqRel);
             return None;
@@ -675,7 +776,7 @@ impl Drop for Lingering {
 }
 
 /// An `ERROR` frame. Messages are short, so it always fits.
-fn error_frame(code: u8, message: String) -> crate::protocol::Frame {
+pub(crate) fn error_frame(code: u8, message: String) -> crate::protocol::Frame {
     Response::Error { code, message }
         .encode()
         .expect("an error message fits in a frame")
@@ -761,7 +862,7 @@ fn frame_failed(stream: &TcpStream, e: FrameError) -> io::Result<()> {
 
 /// Whether a failed read or write gave up on its timeout. macOS and Linux
 /// say `WouldBlock`; other systems may say `TimedOut` (design 0025 Q5).
-fn timed_out(e: &io::Error) -> bool {
+pub(crate) fn timed_out(e: &io::Error) -> bool {
     matches!(
         e.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
@@ -797,9 +898,9 @@ impl Timeouts<'_> {
 }
 
 /// When the open transaction began, and whether its age was logged.
-struct Open {
-    since: Instant,
-    warned: bool,
+pub(crate) struct Open {
+    pub(crate) since: Instant,
+    pub(crate) warned: bool,
 }
 
 /// What waiting for the next frame came to.
@@ -864,7 +965,7 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
 
     // Dropped however this function ends, unwinding included: that rolls
     // an open transaction back (design 0025 Q1).
-    let mut session = Session::new(&shared.db);
+    let mut session = Session::new(&*shared.db);
     let mut open: Option<Open> = None;
     loop {
         let in_transaction = session.in_transaction();
@@ -1067,7 +1168,7 @@ impl<F: Fs> Read for Rest<'_, '_, '_, F> {
 }
 
 /// Logs, once, that the open transaction has passed the warning age.
-fn warn_if_old<F: Fs>(shared: &Shared<F>, open: &mut Option<Open>, peer: SocketAddr) {
+pub(crate) fn warn_if_old<F: Fs>(shared: &Shared<F>, open: &mut Option<Open>, peer: SocketAddr) {
     let (Some(o), Some(after)) = (open.as_mut(), shared.long_transaction) else {
         return;
     };
@@ -1090,7 +1191,7 @@ fn warn_if_old<F: Fs>(shared: &Shared<F>, open: &mut Option<Open>, peer: SocketA
 /// transaction back: a client that stops reading a large result is cut off
 /// by the write timeout, and the operator should see what it lost
 /// (review S5).
-fn rolled_back_on_error<F: Fs>(session: Session<'_, F>, e: io::Error) -> io::Error {
+pub(crate) fn rolled_back_on_error<H: DbHandle>(session: SessionOn<H>, e: io::Error) -> io::Error {
     if !session.in_transaction() {
         return e;
     }
@@ -1114,8 +1215,21 @@ fn idled<F: Fs>(
     idle: Option<Duration>,
     peer: SocketAddr,
 ) -> io::Result<()> {
+    let (code, message) = idle_error(session, idle, peer);
+    // Whatever half-frame was read is dropped with the connection.
+    let _ = stream.set_write_timeout(Some(LINGER));
+    send_error(stream, code, message).map(|_| ())
+}
+
+/// Ends the session of a connection that idled past `idle`, rolling back
+/// what it held, logs it, and says what to tell the client.
+pub(crate) fn idle_error<H: DbHandle>(
+    session: SessionOn<H>,
+    idle: Option<Duration>,
+    peer: SocketAddr,
+) -> (u8, String) {
     let secs = idle.unwrap_or_default().as_secs_f64();
-    let (code, message) = if session.in_transaction() {
+    if session.in_transaction() {
         // Rolled back before the client hears of it, so whatever it does
         // next finds the transaction gone.
         drop(session);
@@ -1133,10 +1247,7 @@ fn idled<F: Fs>(
             code::IDLE,
             format!("idle for more than {secs}s; the connection closed"),
         )
-    };
-    // Whatever half-frame was read is dropped with the connection.
-    let _ = stream.set_write_timeout(Some(LINGER));
-    send_error(stream, code, message).map(|_| ())
+    }
 }
 
 /// The server is shutting down: rolls back what the connection held, tells
@@ -1147,14 +1258,19 @@ fn shut<F: Fs>(
     stream: &TcpStream,
     session: Option<Session<'_, F>>,
 ) -> io::Result<()> {
-    if session.as_ref().is_some_and(Session::in_transaction) {
-        shared.rolled_back.fetch_add(1, Ordering::AcqRel);
-    }
-    // Rolled back before the client hears of it.
-    drop(session);
-    shared.closed.fetch_add(1, Ordering::AcqRel);
+    shut_session(shared, session);
     let _ = stream.set_write_timeout(Some(LINGER));
     send_error(stream, code::SHUTTING_DOWN, SHUTTING_DOWN_MESSAGE.into()).map(|_| ())
+}
+
+/// Ends the session of a connection the shutdown closes, rolling back what
+/// it held before the client hears of it, and counts both.
+pub(crate) fn shut_session<F: Fs, H: DbHandle>(shared: &Shared<F>, session: Option<SessionOn<H>>) {
+    if session.as_ref().is_some_and(SessionOn::in_transaction) {
+        shared.rolled_back.fetch_add(1, Ordering::AcqRel);
+    }
+    drop(session);
+    shared.closed.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Runs one statement on the connection's session and makes its response.
@@ -1163,7 +1279,13 @@ fn run<F: Fs>(shared: &Shared<F>, session: &mut Session<'_, F>, sql: &str) -> Re
     if sql == tests::PANIC {
         panic!("a bug in the server (planted by the test)");
     }
-    match session.execute(sql) {
+    respond(shared, session.execute(sql))
+}
+
+/// The response to a statement that came to `result`, logging once that
+/// the engine stopped.
+pub(crate) fn respond<F: Fs>(shared: &Shared<F>, result: Result<Output, SqlError>) -> Response {
+    match result {
         Ok(output) => Response::from(output),
         Err(e) => {
             let code = error_code(&e);
@@ -1181,13 +1303,13 @@ fn run<F: Fs>(shared: &Shared<F>, session: &mut Session<'_, F>, sql: &str) -> Re
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::protocol::{read_frame, Response};
 
     /// A statement [`run`] panics on, in test builds only: no statement
     /// reaches a real panic on a connection's thread (design 0025 Q8).
-    pub(super) const PANIC: &str = "-- panic, planted by the test";
+    pub(crate) const PANIC: &str = "-- panic, planted by the test";
 
     #[test]
     fn a_panic_inside_a_transaction_sends_0x7f_and_rolls_the_transaction_back() {
@@ -1195,7 +1317,7 @@ mod tests {
         use oakdb::fs::sim::SimFs;
 
         let shared = Arc::new(Shared {
-            db: Db::open_with(SimFs::new(), "/oak").unwrap(),
+            db: Arc::new(Db::open_with(SimFs::new(), "/oak").unwrap()),
             allow: Allowlist::default(),
             max_connections: 1,
             active: AtomicUsize::new(0),
