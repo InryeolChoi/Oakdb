@@ -653,28 +653,86 @@ fn accept<F: Fs + 'static>(
             refuse(lingering, stream, code::NOT_ALLOWED, message);
             continue;
         }
-        let Some(slot) = Slot::take(shared) else {
-            let max = shared.max_connections;
-            eprintln!("oakdb: refused {peer}: {max} connections already");
-            let message = format!("too many connections (max {max})");
-            refuse(lingering, stream, code::TOO_MANY_CONNECTIONS, message);
-            continue;
-        };
-        let spawned = thread::Builder::new()
-            .name(format!("oakdb {peer}"))
-            .stack_size(CONNECTION_STACK)
-            .spawn(move || {
-                eprintln!("oakdb: {peer} connected");
-                serve_guarded(peer, &stream, || serve(&slot.shared, &stream, peer));
-                eprintln!("oakdb: {peer} disconnected");
-                drop(slot);
-            });
-        // On failure the closure is dropped, which frees the slot and
-        // closes the socket.
-        if let Err(e) = spawned {
-            eprintln!("oakdb: no thread for {peer}: {e}");
-        }
+        // No pause after a client finds no thread: `accept` sleeps while
+        // nobody comes, and a pause only fills the system's queue, where
+        // clients are refused without a word (experiment 0022).
+        admit(shared, lingering, stream, peer, spawn_thread);
     }
+}
+
+/// Starts a thread with a name and a stack size. The server takes it as
+/// an argument where a thread is started for a client, so that tests can
+/// pass one that always fails (design 0031).
+type Spawn = fn(String, usize, Box<dyn FnOnce() + Send>) -> io::Result<()>;
+
+/// The real [`Spawn`].
+fn spawn_thread(name: String, stack: usize, run: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    thread::Builder::new()
+        .name(name)
+        .stack_size(stack)
+        .spawn(run)
+        .map(|_| ())
+}
+
+/// Gives a client that is let in a seat and a thread of its own, or turns
+/// it away.
+fn admit<F: Fs + 'static>(
+    shared: &Arc<Shared<F>>,
+    lingering: &Arc<AtomicUsize>,
+    stream: TcpStream,
+    peer: SocketAddr,
+    spawn: Spawn,
+) where
+    Db<F>: Send + Sync,
+{
+    let Some(slot) = Slot::take(shared) else {
+        let max = shared.max_connections;
+        eprintln!("oakdb: refused {peer}: {max} connections already");
+        let message = format!("too many connections (max {max})");
+        refuse_with(
+            spawn,
+            lingering,
+            stream,
+            code::TOO_MANY_CONNECTIONS,
+            message,
+        );
+        return;
+    };
+    // Shared with the thread, so that the socket is still here to say
+    // why if no thread can be had.
+    let stream = Arc::new(stream);
+    let theirs = Arc::clone(&stream);
+    let spawned = spawn(
+        format!("oakdb {peer}"),
+        CONNECTION_STACK,
+        Box::new(move || {
+            eprintln!("oakdb: {peer} connected");
+            serve_guarded(peer, &theirs, || serve(&slot.shared, &theirs, peer));
+            eprintln!("oakdb: {peer} disconnected");
+            drop(slot);
+        }),
+    );
+    let Err(e) = spawned else {
+        return;
+    };
+    // The closure was dropped with its seat and its share of the socket.
+    // Turned away like a client past the limit, with the same code: the
+    // client cannot tell the two apart, and need not (design 0031 Q1).
+    eprintln!("oakdb: no thread for {peer}: {e}");
+    let Ok(stream) = Arc::try_unwrap(stream) else {
+        // A `Spawn` that kept the closure though it failed: the socket
+        // closes when the closure goes, without a word (review S3).
+        eprintln!("oakdb: could not tell {peer} why: the socket is still shared");
+        return;
+    };
+    let message = format!("too many connections (no thread for another: {e})");
+    refuse_with(
+        spawn,
+        lingering,
+        stream,
+        code::TOO_MANY_CONNECTIONS,
+        message,
+    );
 }
 
 /// Sends `0x49` to every client already waiting in the system's queue, so
@@ -713,25 +771,58 @@ pub(crate) fn turn_away_waiting(listener: &TcpListener, lingering: &Arc<AtomicUs
 /// [`MAX_LINGERING`] of them the socket closes at once, after reading off
 /// what has already arrived.
 fn refuse(lingering: &Arc<AtomicUsize>, stream: TcpStream, code: u8, message: String) {
+    refuse_with(spawn_thread, lingering, stream, code, message);
+}
+
+/// [`refuse`], starting the lingering thread with `spawn`.
+fn refuse_with(
+    spawn: Spawn,
+    lingering: &Arc<AtomicUsize>,
+    stream: TcpStream,
+    code: u8,
+    message: String,
+) {
     let _ = stream.set_write_timeout(Some(LINGER));
     let mut writer = &stream;
     let _ = write_frame(&mut writer, &error_frame(code, message));
     let _ = stream.shutdown(net::Shutdown::Write);
+    let stream = Arc::new(stream);
     if let Some(turn) = Lingering::take(lingering) {
-        // If no thread can be had, the closure is dropped and the socket
-        // closes at once.
-        let _ = thread::Builder::new()
-            .name("oakdb refusal".into())
-            .stack_size(LINGER_STACK)
-            .spawn(move || {
-                linger(&stream);
+        let theirs = Arc::clone(&stream);
+        let spawned = spawn(
+            "oakdb refusal".into(),
+            LINGER_STACK,
+            Box::new(move || {
+                linger(&theirs);
                 drop(turn);
-            });
-    } else if stream.set_nonblocking(true).is_ok() {
+            }),
+        );
+        if spawned.is_ok() {
+            return;
+        }
+        // No thread to linger on, and the turn went back with the
+        // closure. Closing with the client's HELLO still unread would
+        // send a reset, which can wipe out the error before the client
+        // reads it (issue #97): read off what has come, as below.
+    }
+    // At most MAX_DRAIN bytes: a client that keeps sending must not hold
+    // the accepting thread (review P9). What comes after the reading off
+    // can still meet a reset (design 0031, a known limit).
+    if stream.set_nonblocking(true).is_ok() {
         let mut sink = [0u8; 4096];
-        while matches!((&stream).read(&mut sink), Ok(n) if n > 0) {}
+        let mut drained = 0;
+        while drained < MAX_DRAIN {
+            match (&*stream).read(&mut sink) {
+                Ok(n) if n > 0 => drained += n,
+                _ => break,
+            }
+        }
     }
 }
+
+/// How much a refusal reads off a socket it cannot linger on: a HELLO and
+/// more, far less than a client could keep sending.
+const MAX_DRAIN: usize = 64 * 1024;
 
 /// One of the `max_connections` seats, given back when dropped.
 pub(crate) struct Slot<F: Fs> {
@@ -1310,6 +1401,139 @@ pub(crate) mod tests {
     /// A statement [`run`] panics on, in test builds only: no statement
     /// reaches a real panic on a connection's thread (design 0025 Q8).
     pub(crate) const PANIC: &str = "-- panic, planted by the test";
+
+    /// A [`Spawn`] that never gets a thread, as when the system has none
+    /// left to give (issue #97).
+    fn no_thread(_: String, _: usize, _: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::WouldBlock))
+    }
+
+    /// A [`Spawn`] that has no thread for a client's connection but can
+    /// still start the small thread a refusal lingers on.
+    fn no_connection_thread(
+        name: String,
+        stack: usize,
+        run: Box<dyn FnOnce() + Send>,
+    ) -> io::Result<()> {
+        if stack == CONNECTION_STACK {
+            return no_thread(name, stack, run);
+        }
+        spawn_thread(name, stack, run)
+    }
+
+    /// The server's state for a test, on a simulated disk.
+    fn shared_for(max_connections: usize) -> Arc<Shared<oakdb::fs::sim::SimFs>> {
+        Arc::new(Shared {
+            db: Arc::new(Db::open_with(oakdb::fs::sim::SimFs::new(), "/oak").unwrap()),
+            allow: Allowlist::default(),
+            max_connections,
+            active: AtomicUsize::new(0),
+            stop_logged: AtomicBool::new(false),
+            idle_in_transaction: None,
+            idle: None,
+            long_transaction: None,
+            stop: Arc::default(),
+            grace: Duration::ZERO,
+            closed: AtomicUsize::new(0),
+            rolled_back: AtomicUsize::new(0),
+        })
+    }
+
+    /// Issue #97: with no thread for a client, the server used to close
+    /// its socket without a word, and some clients never learned of it.
+    /// The client here says HELLO before the server gets to it, as a
+    /// client in a hurry does: the refusal must still reach it, though no
+    /// thread can be had to linger on the socket either.
+    #[test]
+    fn a_client_with_no_thread_to_serve_it_hears_0x45_and_its_seat_comes_back() {
+        let shared = shared_for(10);
+        let lingering = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = client_saying_hello(&listener);
+        let (server, peer) = hello_waiting(&listener);
+
+        admit(&shared, &lingering, server, peer, no_thread);
+
+        assert_refused(&mut client, "no thread");
+        assert_eq!(shared.active.load(Ordering::Acquire), 0);
+        assert_eq!(lingering.load(Ordering::Acquire), 0);
+    }
+
+    /// Review P2: no thread for the connection, but one to linger on the
+    /// refusal. The turn to linger comes back once the client has gone.
+    #[test]
+    fn a_client_with_no_thread_hears_0x45_when_the_refusal_can_linger() {
+        let shared = shared_for(10);
+        let lingering = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = client_saying_hello(&listener);
+        let (server, peer) = hello_waiting(&listener);
+
+        admit(&shared, &lingering, server, peer, no_connection_thread);
+
+        assert_refused(&mut client, "no thread");
+        assert_eq!(shared.active.load(Ordering::Acquire), 0);
+        drop(client);
+        let deadline = Instant::now() + LINGER * 3;
+        while lingering.load(Ordering::Acquire) != 0 {
+            assert!(Instant::now() < deadline, "the turn to linger came back");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Review P2: past the connection limit, with no thread to linger on
+    /// the refusal either. The client still hears the limit.
+    #[test]
+    fn a_client_past_the_limit_hears_0x45_with_no_thread_to_linger_on() {
+        let shared = shared_for(0);
+        let lingering = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = client_saying_hello(&listener);
+        let (server, peer) = hello_waiting(&listener);
+
+        admit(&shared, &lingering, server, peer, no_thread);
+
+        assert_refused(&mut client, "max 0");
+        assert_eq!(shared.active.load(Ordering::Acquire), 0);
+        assert_eq!(lingering.load(Ordering::Acquire), 0);
+    }
+
+    /// A client of `listener` that has said HELLO.
+    fn client_saying_hello(listener: &TcpListener) -> TcpStream {
+        use crate::protocol::write_frame;
+
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write_frame(&mut client, &Request::Hello { version: VERSION }.encode()).unwrap();
+        client
+    }
+
+    /// Accepts the next client once its HELLO is in the server's socket,
+    /// unread: the case where closing without reading sends a reset
+    /// (review S10: waiting for it, not sleeping).
+    fn hello_waiting(listener: &TcpListener) -> (TcpStream, SocketAddr) {
+        let (server, peer) = listener.accept().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut first = [0u8; 1];
+        assert_eq!(server.peek(&mut first).unwrap(), 1);
+        server.set_read_timeout(None).unwrap();
+        (server, peer)
+    }
+
+    /// Reads `ERROR 0x45` whose message has `says` in it.
+    fn assert_refused(client: &mut TcpStream, says: &str) {
+        match read_frame(client).map(|f| f.map(Response::decode)) {
+            Ok(Some(Ok(Response::Error { code, message }))) => {
+                assert_eq!(code, code::TOO_MANY_CONNECTIONS);
+                assert!(message.contains(says), "{message}");
+            }
+            other => panic!("expected ERROR 0x45, got {other:?}"),
+        }
+    }
 
     #[test]
     fn a_panic_inside_a_transaction_sends_0x7f_and_rolls_the_transaction_back() {
