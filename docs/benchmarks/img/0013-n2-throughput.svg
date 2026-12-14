@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 460" font-family="sans-serif" font-size="12">
+<rect width="760" height="460" fill="white"/>
+<text x="70" y="22" font-size="15" font-weight="bold">Requests a second (n2), median and 95% CI</text>
+<line x1="70" x2="530" y1="410.0" y2="410.0" stroke="#ddd"/>
+<text x="62" y="414.0" text-anchor="end">10,000</text>
+<line x1="70" x2="530" y1="225.0" y2="225.0" stroke="#ddd"/>
+<text x="62" y="229.0" text-anchor="end">100,000</text>
+<line x1="70" x2="530" y1="40.0" y2="40.0" stroke="#ddd"/>
+<text x="62" y="44.0" text-anchor="end">1,000,000</text>
+<line x1="70.0" x2="70.0" y1="40" y2="410" stroke="#eee"/>
+<text x="70.0" y="428" text-anchor="middle">1</text>
+<line x1="121.1" x2="121.1" y1="40" y2="410" stroke="#eee"/>
+<text x="121.1" y="428" text-anchor="middle">2</text>
+<line x1="172.2" x2="172.2" y1="40" y2="410" stroke="#eee"/>
+<text x="172.2" y="428" text-anchor="middle">4</text>
+<line x1="223.3" x2="223.3" y1="40" y2="410" stroke="#eee"/>
+<text x="223.3" y="428" text-anchor="middle">8</text>
+<line x1="274.4" x2="274.4" y1="40" y2="410" stroke="#eee"/>
+<text x="274.4" y="428" text-anchor="middle">16</text>
+<line x1="325.6" x2="325.6" y1="40" y2="410" stroke="#eee"/>
+<text x="325.6" y="428" text-anchor="middle">32</text>
+<line x1="376.7" x2="376.7" y1="40" y2="410" stroke="#eee"/>
+<text x="376.7" y="428" text-anchor="middle">64</text>
+<line x1="427.8" x2="427.8" y1="40" y2="410" stroke="#eee"/>
+<text x="427.8" y="428" text-anchor="middle">128</text>
+<line x1="478.9" x2="478.9" y1="40" y2="410" stroke="#eee"/>
+<text x="478.9" y="428" text-anchor="middle">256</text>
+<line x1="530.0" x2="530.0" y1="40" y2="410" stroke="#eee"/>
+<text x="530.0" y="428" text-anchor="middle">512</text>
+<text x="300.0" y="450" text-anchor="middle">clients</text>
+<text x="16" y="225.0" transform="rotate(-90 16 225.0)" text-anchor="middle">requests / s</text>
+<line x1="70.0" x2="70.0" y1="260.7" y2="260.1" stroke="#1b6ac9"/>
+<circle cx="70.0" cy="260.4" r="3" fill="#1b6ac9"/>
+<line x1="121.1" x2="121.1" y1="215.7" y2="215.4" stroke="#1b6ac9"/>
+<circle cx="121.1" cy="215.5" r="3" fill="#1b6ac9"/>
+<line x1="172.2" x2="172.2" y1="180.4" y2="179.9" stroke="#1b6ac9"/>
+<circle cx="172.2" cy="180.1" r="3" fill="#1b6ac9"/>
+<line x1="223.3" x2="223.3" y1="170.7" y2="170.2" stroke="#1b6ac9"/>
+<circle cx="223.3" cy="170.4" r="3" fill="#1b6ac9"/>
+<line x1="274.4" x2="274.4" y1="165.9" y2="165.5" stroke="#1b6ac9"/>
+<circle cx="274.4" cy="165.6" r="3" fill="#1b6ac9"/>
+<line x1="325.6" x2="325.6" y1="164.0" y2="163.7" stroke="#1b6ac9"/>
+<circle cx="325.6" cy="164.0" r="3" fill="#1b6ac9"/>
+<line x1="376.7" x2="376.7" y1="164.8" y2="164.2" stroke="#1b6ac9"/>
+<circle cx="376.7" cy="164.6" r="3" fill="#1b6ac9"/>
+<line x1="427.8" x2="427.8" y1="165.3" y2="164.9" stroke="#1b6ac9"/>
+<circle cx="427.8" cy="165.1" r="3" fill="#1b6ac9"/>
+<line x1="478.9" x2="478.9" y1="166.8" y2="165.9" stroke="#1b6ac9"/>
+<circle cx="478.9" cy="166.3" r="3" fill="#1b6ac9"/>
+<line x1="530.0" x2="530.0" y1="165.6" y2="164.8" stroke="#1b6ac9"/>
+<circle cx="530.0" cy="165.5" r="3" fill="#1b6ac9"/>
+<polyline points="70.0,260.4 121.1,215.5 172.2,180.1 223.3,170.4 274.4,165.6 325.6,164.0 376.7,164.6 427.8,165.1 478.9,166.3 530.0,165.5" fill="none" stroke="#1b6ac9" stroke-width="2"/>
+<line x1="542" x2="566" y1="50" y2="50" stroke="#1b6ac9" stroke-width="2"/>
+<text x="572" y="54" font-size="11">Oakdb server</text>
+<line x1="70.0" x2="70.0" y1="267.8" y2="267.1" stroke="#d2652d"/>
+<circle cx="70.0" cy="267.6" r="3" fill="#d2652d"/>
+<line x1="121.1" x2="121.1" y1="226.6" y2="226.3" stroke="#d2652d"/>
+<circle cx="121.1" cy="226.5" r="3" fill="#d2652d"/>
+<line x1="172.2" x2="172.2" y1="189.3" y2="189.1" stroke="#d2652d"/>
+<circle cx="172.2" cy="189.2" r="3" fill="#d2652d"/>
+<line x1="223.3" x2="223.3" y1="178.5" y2="178.2" stroke="#d2652d"/>
+<circle cx="223.3" cy="178.3" r="3" fill="#d2652d"/>
+<line x1="274.4" x2="274.4" y1="169.3" y2="169.1" stroke="#d2652d"/>
+<circle cx="274.4" cy="169.2" r="3" fill="#d2652d"/>
+<line x1="325.6" x2="325.6" y1="169.1" y2="168.7" stroke="#d2652d"/>
+<circle cx="325.6" cy="168.9" r="3" fill="#d2652d"/>
+<line x1="376.7" x2="376.7" y1="168.3" y2="167.6" stroke="#d2652d"/>
+<circle cx="376.7" cy="167.9" r="3" fill="#d2652d"/>
+<line x1="427.8" x2="427.8" y1="168.4" y2="167.8" stroke="#d2652d"/>
+<circle cx="427.8" cy="168.1" r="3" fill="#d2652d"/>
+<line x1="478.9" x2="478.9" y1="169.6" y2="169.1" stroke="#d2652d"/>
+<circle cx="478.9" cy="169.2" r="3" fill="#d2652d"/>
+<line x1="530.0" x2="530.0" y1="168.3" y2="167.9" stroke="#d2652d"/>
+<circle cx="530.0" cy="168.0" r="3" fill="#d2652d"/>
+<polyline points="70.0,267.6 121.1,226.5 172.2,189.2 223.3,178.3 274.4,169.2 325.6,168.9 376.7,167.9 427.8,168.1 478.9,169.2 530.0,168.0" fill="none" stroke="#d2652d" stroke-width="2"/>
+<line x1="542" x2="566" y1="70" y2="70" stroke="#d2652d" stroke-width="2"/>
+<text x="572" y="74" font-size="11">SQLite S1 behind the protocol</text>
+<line x1="70.0" x2="70.0" y1="264.9" y2="262.4" stroke="#a63d12"/>
+<circle cx="70.0" cy="263.9" r="3" fill="#a63d12"/>
+<line x1="121.1" x2="121.1" y1="224.0" y2="223.2" stroke="#a63d12"/>
+<circle cx="121.1" cy="223.6" r="3" fill="#a63d12"/>
+<line x1="172.2" x2="172.2" y1="195.6" y2="195.2" stroke="#a63d12"/>
+<circle cx="172.2" cy="195.5" r="3" fill="#a63d12"/>
+<line x1="223.3" x2="223.3" y1="198.2" y2="197.8" stroke="#a63d12"/>
+<circle cx="223.3" cy="197.9" r="3" fill="#a63d12"/>
+<line x1="274.4" x2="274.4" y1="201.4" y2="200.8" stroke="#a63d12"/>
+<circle cx="274.4" cy="201.1" r="3" fill="#a63d12"/>
+<line x1="325.6" x2="325.6" y1="201.8" y2="201.3" stroke="#a63d12"/>
+<circle cx="325.6" cy="201.5" r="3" fill="#a63d12"/>
+<line x1="376.7" x2="376.7" y1="201.8" y2="201.6" stroke="#a63d12"/>
+<circle cx="376.7" cy="201.7" r="3" fill="#a63d12"/>
+<line x1="427.8" x2="427.8" y1="203.0" y2="202.9" stroke="#a63d12"/>
+<circle cx="427.8" cy="202.9" r="3" fill="#a63d12"/>
+<line x1="478.9" x2="478.9" y1="204.7" y2="204.0" stroke="#a63d12"/>
+<circle cx="478.9" cy="204.2" r="3" fill="#a63d12"/>
+<line x1="530.0" x2="530.0" y1="210.3" y2="207.3" stroke="#a63d12"/>
+<circle cx="530.0" cy="207.9" r="3" fill="#a63d12"/>
+<polyline points="70.0,263.9 121.1,223.6 172.2,195.5 223.3,197.9 274.4,201.1 325.6,201.5 376.7,201.7 427.8,202.9 478.9,204.2 530.0,207.9" fill="none" stroke="#a63d12" stroke-width="2"/>
+<line x1="542" x2="566" y1="90" y2="90" stroke="#a63d12" stroke-width="2"/>
+<text x="572" y="94" font-size="11">SQLite S2 behind the protocol</text>
+</svg>

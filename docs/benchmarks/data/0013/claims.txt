@@ -1,0 +1,10 @@
+H1 net/in-process 16     A    2879.1/s  B    3180.2/s  B/A 1.105 [1.083, 1.160]  p=1.27e-10  holds
+A/A oak n1 16            A    3260.4/s  B    3270.0/s  B/A 1.003 [0.965, 1.036]  p=8.19e-01  control ok
+H2 oak n1 64/1           A     416.4/s  B   10889.8/s  B/A 26.152 [24.780, 26.752]  p=2.87e-11  holds
+A/A oak n1 1             A     437.3/s  B     438.7/s  B/A 1.003 [0.973, 1.031]  p=6.90e-01  control ok
+A/A oak n1 64            A   11032.5/s  B   10997.2/s  B/A 0.997 [0.988, 1.015]  p=7.12e-01  control ok
+H3 oak n2 512/64         A  196883.9/s  B  190839.1/s  B/A 0.969 [0.962, 0.979]  p=2.13e-09  holds
+A/A oak n2 512           A  187767.1/s  B  187720.0/s  B/A 1.000 [0.995, 1.003]  p=3.22e-01  control ok
+H4 oak/sqlite-s1 n1 64   A     474.1/s  B   10004.5/s  B/A 21.102 [20.475, 21.811]  p=2.87e-11  holds
+H4 oak/sqlite-s2 n1 64   A     493.8/s  B   10565.7/s  B/A 21.397 [20.721, 21.929]  p=2.87e-11  holds
+A/A sqlite-s1 n1 64      A     322.6/s  B     272.7/s  B/A 0.845 [0.527, 1.793]  p=7.28e-01  control ok
