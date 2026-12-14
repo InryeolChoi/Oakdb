@@ -11,20 +11,27 @@
 //! on a schedule and times each request from when it was due, so a server
 //! that stalls is charged for every request that waited (coordinated
 //! omission, Q4).
+//!
+//! With [`Driver::Async`] the clients are tasks on a tokio runtime
+//! instead (issue #66, design 0030 Q9): macOS lets a process have about
+//! 4 096 threads, and ticket 28 runs up to 10 000 clients. The protocol,
+//! the workloads, the window and the counting are the same.
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Barrier, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use oakdb::fs::Fs;
 use oakdb::Db;
 use oakdb_server::client::{Client, ClientError};
-use oakdb_server::protocol::{closes, code};
-use oakdb_sql::{Output, Value};
+use oakdb_server::protocol::{
+    closes, code, data_len, write_frame, Frame, Request, Response, VERSION,
+};
+use oakdb_sql::{transaction_command, Output, TransactionCommand, Value};
 
 // ---- the histogram (design 0029 Q10) ----
 
@@ -211,8 +218,8 @@ impl FromStr for NetWorkload {
 }
 
 /// Bits of an id that tell whose it is: a client's index, or
-/// [`PRELOADED`]. Up to 4 095 clients (ticket 28 goes to thousands).
-const OWNER_BITS: u32 = 12;
+/// [`PRELOADED`]. Up to 16 383 clients (ticket 28 goes to 10 000).
+const OWNER_BITS: u32 = 14;
 /// The owner bits of a preloaded row.
 const PRELOADED: u64 = (1 << OWNER_BITS) - 1;
 /// The most clients ids can tell apart.
@@ -445,6 +452,34 @@ pub struct LoadConfig {
     /// Clients that keep trying to connect during the window, past the
     /// server's limit (design 0029 Q2).
     pub extra_clients: usize,
+    /// What runs the clients: a thread each, or tasks.
+    pub driver: Driver,
+    /// Idle clients: how many of them (the first ones) send `BEGIN` and
+    /// wait inside the transaction, holding a snapshot (design 0030 Q10,
+    /// W3).
+    pub idle_in_transaction: usize,
+}
+
+/// What runs the load generator's clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Driver {
+    /// A thread each (design 0029 Q6): up to about 4 000 on macOS.
+    Threads,
+    /// Tasks on a tokio runtime of `workers` threads, or one per core
+    /// (issue #66, design 0030 Q9). Closed loop and idle only.
+    Async {
+        /// Worker threads; `None`: one per core.
+        workers: Option<usize>,
+    },
+}
+
+impl Driver {
+    fn name(self) -> &'static str {
+        match self {
+            Driver::Threads => "threads",
+            Driver::Async { .. } => "async",
+        }
+    }
 }
 
 impl LoadConfig {
@@ -462,6 +497,8 @@ impl LoadConfig {
             hot: 16,
             seed: 1,
             extra_clients: 0,
+            driver: Driver::Threads,
+            idle_in_transaction: 0,
         }
     }
 }
@@ -536,11 +573,12 @@ impl LoadOutcome {
             String::new()
         };
         format!(
-            "clients={} workload={} mode={} rate={rate} extra={} window_s={:.3} commits={} \
+            "driver={} clients={} workload={} mode={} rate={rate} extra={} window_s={:.3} commits={} \
              total_commits={} per_second={:.1} errors={} retries={} unanswered={} p50_us={:.1} \
              p99_us={:.1} p999_us={p999} mean_us={:.1} thread_min={} thread_max={} \
              connect_us={} connect_failures={} connect_retries={} rejected={} reject_us={} late_p99_us={:.1} \
              little={} load_cpu_us={} hot_sum={} hist={} late_hist={}",
+            c.driver.name(),
             c.clients,
             c.workload.name(),
             c.mode.name(),
@@ -627,6 +665,44 @@ pub fn cpu_us() -> u64 {
     us(usage.ru_utime) + us(usage.ru_stime)
 }
 
+/// This process's context switches so far, all threads (design 0030 Q10,
+/// H5). macOS's `getrusage` leaves the voluntary ones at 0, so there it
+/// is the task's count from `proc_pidinfo`; on Linux, `getrusage`'s
+/// voluntary and involuntary ones together.
+pub fn context_switches() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::zeroed();
+        let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+        // SAFETY: `proc_pidinfo` writes at most `size` bytes into `info`,
+        // and says how many it wrote; this process's pid is valid.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDTASKINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        if written != size {
+            return 0;
+        }
+        // SAFETY: filled whole, as checked above.
+        unsafe { info.assume_init() }.pti_csw as u64
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        // SAFETY: as in `cpu_us`.
+        let usage = unsafe {
+            libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr());
+            usage.assume_init()
+        };
+        (usage.ru_nvcsw + usage.ru_nivcsw) as u64
+    }
+}
+
 /// Connects to `addr`, trying again on a failure for up to about 2 s, and
 /// says how many times it tried again.
 pub fn connect_retrying(addr: SocketAddr) -> (Result<Client, ClientError>, u64) {
@@ -683,6 +759,9 @@ fn client(
     };
     match config.mode {
         Mode::Idle { hold } => {
+            if index < config.idle_in_transaction && client.query("BEGIN").is_err() {
+                counted.errors += 1;
+            }
             sleep_until(w.from + hold);
             drop(client);
         }
@@ -793,6 +872,9 @@ pub fn run_load(config: &LoadConfig) -> LoadOutcome {
         config.clients <= MAX_CLIENTS,
         "at most {MAX_CLIENTS} clients"
     );
+    if let Driver::Async { workers } = config.driver {
+        return run_async(config, workers);
+    }
     let _ = oakdb_server::rlimit::raise_fd_limit(
         (config.clients + config.extra_clients) as u64 * 2 + 64,
     );
@@ -850,6 +932,18 @@ pub fn run_load(config: &LoadConfig) -> LoadOutcome {
         (counted, connect_us, cpu)
     });
     let (rejected, reject_us) = *extras.lock().unwrap_or_else(PoisonError::into_inner);
+    outcome(config, counted, connect_us, cpu, rejected, reject_us)
+}
+
+/// What the clients counted, put together.
+fn outcome(
+    config: &LoadConfig,
+    counted: Vec<Counted>,
+    connect_us: u64,
+    cpu: u64,
+    rejected: u64,
+    reject_us: u64,
+) -> LoadOutcome {
     let mut latency = Histogram::new();
     let mut late = Histogram::new();
     let connected: Vec<&Counted> = counted.iter().filter(|c| c.connected).collect();
@@ -889,4 +983,261 @@ pub fn run_load(config: &LoadConfig) -> LoadOutcome {
             .flatten(),
         little,
     }
+}
+
+// ---- the async driver (issue #66, design 0030 Q9) ----
+
+/// The protocol's client as a task: [`Client`]'s handshake, requests and
+/// transaction tracking, over a tokio socket.
+struct AsyncClient {
+    stream: tokio::io::BufReader<tokio::net::TcpStream>,
+    in_transaction: bool,
+}
+
+impl AsyncClient {
+    async fn connect(addr: SocketAddr) -> Result<AsyncClient, ClientError> {
+        let stream = tokio::net::TcpStream::connect(addr).await?;
+        stream.set_nodelay(true)?;
+        let mut client = AsyncClient {
+            stream: tokio::io::BufReader::new(stream),
+            in_transaction: false,
+        };
+        match client.call(&Request::Hello { version: VERSION }).await? {
+            Response::Ready { version: VERSION } => Ok(client),
+            other => Err(ClientError::Protocol(format!("unexpected {other:?}"))),
+        }
+    }
+
+    async fn query(&mut self, sql: &str) -> Result<Output, ClientError> {
+        let result = self.call(&Request::Query(sql.to_owned())).await;
+        self.in_transaction = match (&result, transaction_command(sql)) {
+            (Err(ClientError::Server { code, .. }), _) if closes(*code) => false,
+            (Err(ClientError::Io(_) | ClientError::Closed | ClientError::Protocol(_)), _) => false,
+            (Ok(Response::Done), Some(TransactionCommand::Begin)) => true,
+            (_, Some(TransactionCommand::Commit | TransactionCommand::Rollback)) => false,
+            _ => self.in_transaction,
+        };
+        match result? {
+            Response::Rows { columns, rows } => Ok(Output::Rows { columns, rows }),
+            Response::Affected(n) => Ok(Output::Affected(n)),
+            Response::Done => Ok(Output::Done),
+            other => Err(ClientError::Protocol(format!("unexpected {other:?}"))),
+        }
+    }
+
+    async fn call(&mut self, request: &Request) -> Result<Response, ClientError> {
+        use tokio::io::AsyncWriteExt;
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &request.encode())?;
+        if let Err(e) = self.stream.get_mut().write_all(&bytes).await {
+            return match self.read().await {
+                Ok(Response::Error { code, message }) => Err(ClientError::Server { code, message }),
+                _ => Err(ClientError::Io(e)),
+            };
+        }
+        match self.read().await? {
+            Response::Error { code, message } => Err(ClientError::Server { code, message }),
+            response => Ok(response),
+        }
+    }
+
+    async fn read(&mut self) -> Result<Response, ClientError> {
+        use tokio::io::AsyncReadExt;
+        let mut header = [0u8; 4];
+        match self.stream.read_exact(&mut header).await {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                return Err(ClientError::Closed)
+            }
+            Err(e) => return Err(ClientError::Io(e)),
+        }
+        let len = data_len(header).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        let mut command = [0u8; 1];
+        let mut payload = vec![0u8; len];
+        for buf in [&mut command[..], &mut payload[..]] {
+            match self.stream.read_exact(buf).await {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Err(ClientError::Closed)
+                }
+                Err(e) => return Err(ClientError::Io(e)),
+            }
+        }
+        let frame = Frame {
+            command: command[0],
+            payload,
+        };
+        Response::decode(frame).map_err(|e| ClientError::Protocol(e.to_string()))
+    }
+}
+
+impl Work {
+    /// [`Work::run`] on an [`AsyncClient`].
+    async fn run_async(&mut self, client: &mut AsyncClient) -> Ended {
+        let statements = self.next();
+        let mut retries = 0;
+        'again: loop {
+            for sql in &statements {
+                match client.query(sql).await {
+                    Ok(_) => {}
+                    Err(ClientError::Server { code: c, .. }) if c == code::CONFLICT => {
+                        retries += 1;
+                        if client.in_transaction && client.query("ROLLBACK").await.is_err() {
+                            return Ended::Lost { retries };
+                        }
+                        continue 'again;
+                    }
+                    Err(ClientError::Server { code: c, .. }) if !closes(c) => {
+                        if client.in_transaction && client.query("ROLLBACK").await.is_err() {
+                            return Ended::Lost { retries };
+                        }
+                        return Ended::Failed { retries };
+                    }
+                    Err(_) => return Ended::Lost { retries },
+                }
+            }
+            return Ended::Done { retries };
+        }
+    }
+}
+
+/// [`run_load`] with every client a task on a runtime of `workers` threads.
+fn run_async(config: &LoadConfig, workers: Option<usize>) -> LoadOutcome {
+    assert!(
+        matches!(config.mode, Mode::Closed | Mode::Idle { .. }),
+        "the async driver runs the closed loop and idle clients"
+    );
+    assert_eq!(
+        config.extra_clients, 0,
+        "the async driver has no extra clients"
+    );
+    let _ = oakdb_server::rlimit::raise_fd_limit(config.clients as u64 * 2 + 64);
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder.enable_all().thread_name("load worker");
+    if let Some(workers) = workers {
+        builder.worker_threads(workers);
+    }
+    let runtime = builder
+        .build()
+        .expect("the load generator's runtime starts");
+    let (counted, connect_us, cpu) = runtime.block_on(async {
+        let ready = Arc::new(tokio::sync::Barrier::new(config.clients + 1));
+        let go = Arc::new(tokio::sync::Barrier::new(config.clients + 1));
+        let window = Arc::new(OnceLock::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let began = Instant::now();
+        let tasks: Vec<_> = (0..config.clients)
+            .map(|i| {
+                let config = config.clone();
+                let (ready, go, window, stop) = (
+                    Arc::clone(&ready),
+                    Arc::clone(&go),
+                    Arc::clone(&window),
+                    Arc::clone(&stop),
+                );
+                tokio::spawn(
+                    async move { async_client(&config, i, &ready, &go, &window, &stop).await },
+                )
+            })
+            .collect();
+        ready.wait().await;
+        let connect_us = micros(began.elapsed());
+        let start = Instant::now();
+        let w = Window {
+            start,
+            from: start + config.warmup,
+            to: start + config.warmup + config.window,
+        };
+        window.set(w).unwrap_or_else(|_| unreachable!("set once"));
+        go.wait().await;
+        tokio::time::sleep_until(w.from.into()).await;
+        let cpu_from = cpu_us();
+        let end = match config.mode {
+            Mode::Idle { hold } => w.from + hold,
+            _ => w.to,
+        };
+        tokio::time::sleep_until(end.into()).await;
+        let cpu = cpu_us() - cpu_from;
+        stop.store(true, Ordering::Release);
+        let mut counted = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            counted.push(task.await.expect("a client task panicked"));
+        }
+        (counted, connect_us, cpu)
+    });
+    // The clients' sockets close with the runtime.
+    drop(runtime);
+    outcome(config, counted, connect_us, cpu, 0, 0)
+}
+
+/// One client task: connects, waits for the others, then works until
+/// `stop`, as [`client`] does in the closed loop or idle.
+async fn async_client(
+    config: &LoadConfig,
+    index: usize,
+    ready: &tokio::sync::Barrier,
+    go: &tokio::sync::Barrier,
+    window: &OnceLock<Window>,
+    stop: &AtomicBool,
+) -> Counted {
+    let mut counted = Counted::default();
+    let mut connected = AsyncClient::connect(config.addr).await;
+    while connected.is_err() && counted.connect_retries < CONNECT_TRIES {
+        if let Err(ClientError::Server { .. }) = connected {
+            break;
+        }
+        counted.connect_retries += 1;
+        tokio::time::sleep(CONNECT_PAUSE).await;
+        connected = AsyncClient::connect(config.addr).await;
+    }
+    ready.wait().await;
+    go.wait().await;
+    let w = *window
+        .get()
+        .expect("the window is set before the clients go");
+    let Ok(mut client) = connected else {
+        return counted;
+    };
+    counted.connected = true;
+    let mut work = Work {
+        workload: config.workload,
+        client: index,
+        clients: config.clients,
+        preload: config.preload as u64,
+        hot: config.hot as u64,
+        rng: Rng::new(config.seed, index),
+        inserted: 0,
+    };
+    if let Mode::Idle { hold } = config.mode {
+        if index < config.idle_in_transaction && client.query("BEGIN").await.is_err() {
+            counted.errors += 1;
+        }
+        tokio::time::sleep_until((w.from + hold).into()).await;
+        return counted;
+    }
+    while !stop.load(Ordering::Acquire) {
+        let sent = Instant::now();
+        let ended = work.run_async(&mut client).await;
+        let answered = Instant::now();
+        let (retries, lost, ok) = match ended {
+            Ended::Done { retries } => (retries, false, true),
+            Ended::Failed { retries } => (retries, false, false),
+            Ended::Lost { retries } => (retries, true, false),
+        };
+        counted.retries += retries;
+        if lost {
+            counted.unanswered += 1;
+            return counted;
+        }
+        if !ok {
+            counted.errors += 1;
+        } else {
+            counted.total += 1;
+            if w.holds(answered) {
+                counted.commits += 1;
+                counted.latency.record(micros(answered - sent));
+            }
+        }
+    }
+    counted
 }
