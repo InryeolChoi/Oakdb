@@ -1,0 +1,28 @@
+==== thread
+## shutdown_faults sigterm 100
+sigterm: 100 rounds, 93770 requests, 55896 ids committed, 1185 ids answered 0x49; exit != 0 or WAL not empty: 0; answered commits lost: 0; 0x49 ids written: 0; requests cut without an answer: 0
+shutdown took (signal to exit): min 17.65325ms, median 24.562042ms, max 41.019792ms
+## shutdown_faults kill9 50
+kill9: 50 rounds, restarted 50; answered commits lost: 0; requests cut without an answer: 14; of 21 ids whose commit got no answer, 21 are there
+## shutdown_faults restart 5
+restart after SIGTERM (WAL 3607270 bytes before): min 13.772042ms, median 19.31625ms, max 21.118166ms
+restart after SIGKILL (WAL 3607270 bytes before): min 22.439834ms, median 26.577208ms, max 28.671875ms
+## multi_client_faults kill 20
+   17 |  1635 |         3 |                3 |       0 |             0 | true
+   18 |  1561 |         8 |                5 |       0 |             0 | true
+   19 |  1040 |         8 |                4 |       0 |             0 | true
+total | 25703 |       131 |               79 |       0 |             0 |
+==== async
+## shutdown_faults sigterm 100
+sigterm: 100 rounds, 91089 requests, 54297 ids committed, 1209 ids answered 0x49; exit != 0 or WAL not empty: 0; answered commits lost: 0; 0x49 ids written: 0; requests cut without an answer: 0
+shutdown took (signal to exit): min 20.160208ms, median 24.912167ms, max 32.977ms
+## shutdown_faults kill9 50
+kill9: 50 rounds, restarted 50; answered commits lost: 0; requests cut without an answer: 15; of 20 ids whose commit got no answer, 13 are there
+## shutdown_faults restart 5
+restart after SIGTERM (WAL 3607270 bytes before): min 10.1005ms, median 18.128209ms, max 21.817ms
+restart after SIGKILL (WAL 3607270 bytes before): min 25.366459ms, median 26.69725ms, max 29.649541ms
+## multi_client_faults kill 20
+   17 |  1707 |         8 |                6 |       0 |             0 | true
+   18 |  1656 |         8 |                7 |       0 |             0 | true
+   19 |  1048 |         8 |                3 |       0 |             0 | true
+total | 25384 |       122 |               80 |       0 |             0 |
