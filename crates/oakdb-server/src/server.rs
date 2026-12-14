@@ -548,8 +548,10 @@ where
                 // As the thread server's busy connections go on after this
                 // returns, so do these: the runtime stays until they end,
                 // so each still answers its statement and gets its 0x49.
+                // Checking every 5 ms is cheap, and only this path, once,
+                // does it.
                 let shared = Arc::clone(&shared);
-                let _ = thread::Builder::new()
+                let kept = thread::Builder::new()
                     .name("oakdb runtime".into())
                     .stack_size(LINGER_STACK)
                     .spawn(move || {
@@ -558,6 +560,16 @@ where
                         }
                         runtime.shutdown_timeout(RELEASE);
                     });
+                if let Err(e) = kept {
+                    // The closure, and the runtime in it, are dropped here:
+                    // the busy tasks are dropped at their next await, which
+                    // drops their sessions and rolls their transactions
+                    // back, without a 0x49 (review S10 of PR #91).
+                    eprintln!(
+                        "oakdb: could not keep the busy connections' runtime ({e}); \
+                         they end without their answers"
+                    );
+                }
             }
             eprintln!(
                 "oakdb: {busy} connections still running a statement; ending without the final \

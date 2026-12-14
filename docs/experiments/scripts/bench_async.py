@@ -9,11 +9,12 @@ from bench_network.py next to it.
 
 `run` goes on from where it stopped: a round already in the CSV is not
 run again. It measures, for every load and client count, `rounds` rounds of each
-server (10 by default) in turns A B B A A B B A ..., so heat and background
+server (10 by default) in turns A B, B A, A B, ..., so heat and background
 work fall on both alike. Each server's rounds split in two by their place
 in the pair (first or second) for the A/A control: a difference between
-the servers counts only if it is bigger than the larger difference
-between a server and itself (design 0030 Q10).
+the servers' medians counts only if it is bigger than the largest
+difference between a round of one half and a round of the other, on
+either server (design 0030 Q10).
 
 Loads (design 0030 Q10):
   w1  point reads (`n2`), no sync: what handling a connection costs
@@ -41,6 +42,7 @@ left are mostly gone, so the next round finds free ephemeral ports.
 """
 
 import csv
+import math
 import os
 import statistics
 import subprocess
@@ -321,20 +323,23 @@ def ratio(a, b):
 
 
 def aa(rows, server, load, clients, field):
-    """A server against itself: its rounds that went first in their pair
-    against those that went second."""
-    return ratio(values(rows, server, load, clients, field, 0),
-                 values(rows, server, load, clients, field, 1))
+    """A server against itself: the largest ratio between one of its rounds
+    that went first in its pair and one that went second (design 0030 Q10:
+    "the largest difference A/A showed"; review P7 of PR #91). Returned as
+    a ratio above 1, or None."""
+    first = values(rows, server, load, clients, field, 0)
+    second = values(rows, server, load, clients, field, 1)
+    pairs = [max(a, b) / min(a, b) for a in first for b in second if a > 0 and b > 0]
+    return max(pairs) if pairs else None
 
 
 def spread(r):
-    import math
     return abs(math.log(r)) if r else 0.0
 
 
 def compare(rows, load, field, fmt):
     print(f"\n### {load} {field}\n")
-    print("| clients | threads (min–max) | async (min–max) | async ÷ threads | A/A threads | A/A async | verdict |")
+    print("| clients | threads (min–max) | async (min–max) | async ÷ threads | A/A threads (largest) | A/A async (largest) | verdict |")
     print("|---|---|---|---|---|---|---|")
     for clients in sorted({int(r["clients"]) for r in rows if r["load"] == load}):
         a = values(rows, "threads", load, clients, field)

@@ -85,18 +85,32 @@ fn with_one_worker_a_commit_in_its_sync_does_not_hold_up_other_connections() {
 }
 
 /// Hundreds of connections were the thread server's target (design 0020);
-/// the async server takes thousands, each a task, not a thread. By hand:
+/// the async server takes thousands, each a task, not a thread. The
+/// thread server is tried with the same limit, and its result kept
+/// (design 0030 Q8, review P2 of PR #91). By hand:
 /// `cargo test -p oakdb-server --test async_io -- --ignored`.
 #[test]
 #[ignore = "2,000 sockets on each side; run by hand and in verification"]
 fn two_thousand_connections_are_served_at_once() {
+    two_thousand(Io::Async);
+}
+
+/// The thread server with the same 2,000: a thread each, under macOS's
+/// 4,096 a process.
+#[test]
+#[ignore = "2,000 sockets and threads; run by hand and in verification"]
+fn the_thread_server_too_serves_two_thousand_connections_at_once() {
+    two_thousand(Io::Thread);
+}
+
+fn two_thousand(io: Io) {
     const CLIENTS: usize = 2_000;
     oakdb_server::rlimit::raise_fd_limit(2 * CLIENTS as u64 + 256).unwrap();
     let fs = SimFs::new();
     let addr = start(
         &fs,
         Config::default().with(|c| {
-            c.io = Io::Async;
+            c.io = io;
             c.max_connections = CLIENTS;
         }),
     );
@@ -111,7 +125,7 @@ fn two_thousand_connections_are_served_at_once() {
     }
     let count = clients[0].query("SELECT * FROM t").unwrap();
     match count {
-        Output::Rows { rows, .. } => assert_eq!(rows.len(), CLIENTS),
+        Output::Rows { rows, .. } => assert_eq!(rows.len(), CLIENTS, "{io:?}"),
         other => panic!("not rows: {other:?}"),
     }
 }
