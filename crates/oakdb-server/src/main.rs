@@ -10,16 +10,17 @@ use oakdb::Db;
 use oakdb_server::allow::{Allowlist, Ipv4Net};
 use oakdb_server::client::Client;
 use oakdb_server::server::{
-    Config, Io, Server, ShutdownHandle, DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT,
-    DEFAULT_LONG_TRANSACTION_WARNING, DEFAULT_MAX_CONNECTIONS, DEFAULT_PORT,
-    DEFAULT_SHUTDOWN_GRACE,
+    Config, Io, Server, ShutdownHandle, DEFAULT_HANDSHAKE_TIMEOUT,
+    DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT, DEFAULT_LONG_TRANSACTION_WARNING, DEFAULT_MAX_CONNECTIONS,
+    DEFAULT_PORT, DEFAULT_SHUTDOWN_GRACE, DEFAULT_WRITE_TIMEOUT,
 };
 
 const USAGE: &str = "\
 usage:
   oakdb serve --data <dir> [--port <n>] [--allow <ip or cidr>]... [--allow-file <file>]
               [--max-connections <n>] [--idle-in-transaction-timeout <s>]
-              [--idle-timeout <s>] [--warn-transaction-age <s>]
+              [--idle-timeout <s>] [--handshake-timeout <s>]
+              [--write-timeout <s>] [--warn-transaction-age <s>]
               [--shutdown-grace <s>] [--io thread|async] [--async-workers <n>]
   oakdb cli [--host <host>] [--port <n>]
 
@@ -34,6 +35,14 @@ serve
                            many seconds for its next statement inside a
                            transaction (default 60, 0 for never)
   --idle-timeout <s>       the same outside a transaction (default 0, never)
+  --handshake-timeout <s>  close a new connection that has not finished its
+                           HELLO this many seconds after it came, with
+                           ERROR 0x42 (default 10, 0 for never)
+  --write-timeout <s>      close a connection, rolling back its transaction,
+                           when a response makes no progress for this many
+                           seconds because the client does not read
+                           (default 60, 0 for never; keep it a few seconds
+                           or more)
   --warn-transaction-age <s>
                            log a warning when a transaction stays open this
                            many seconds (default 300, 0 for never)
@@ -139,6 +148,8 @@ fn serve(args: &[String]) -> Result<ExitCode, Usage> {
     let mut nets: Vec<Ipv4Net> = Vec::new();
     let mut idle_in_transaction = DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT;
     let mut idle = Duration::ZERO;
+    let mut handshake = DEFAULT_HANDSHAKE_TIMEOUT;
+    let mut write = DEFAULT_WRITE_TIMEOUT;
     let mut warn_age = DEFAULT_LONG_TRANSACTION_WARNING;
     let mut grace = DEFAULT_SHUTDOWN_GRACE;
     let mut io = Io::default();
@@ -150,6 +161,8 @@ fn serve(args: &[String]) -> Result<ExitCode, Usage> {
             "--max-connections" => max_connections = number(flag, value)?,
             "--idle-in-transaction-timeout" => idle_in_transaction = seconds(flag, value)?,
             "--idle-timeout" => idle = seconds(flag, value)?,
+            "--handshake-timeout" => handshake = seconds(flag, value)?,
+            "--write-timeout" => write = seconds(flag, value)?,
             "--warn-transaction-age" => warn_age = seconds(flag, value)?,
             "--shutdown-grace" => grace = seconds(flag, value)?,
             "--io" => {
@@ -227,6 +240,8 @@ fn serve(args: &[String]) -> Result<ExitCode, Usage> {
         // Zero is no limit; the server reads it so.
         c.idle_in_transaction_timeout = Some(idle_in_transaction);
         c.idle_timeout = Some(idle);
+        c.handshake_timeout = Some(handshake);
+        c.write_timeout = Some(write);
         c.long_transaction_warning = Some(warn_age);
         c.shutdown_grace = grace;
         c.io = io;

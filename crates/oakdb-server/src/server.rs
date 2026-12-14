@@ -233,6 +233,8 @@ pub(crate) struct Shared<F: Fs> {
     pub(crate) stop_logged: AtomicBool,
     pub(crate) idle_in_transaction: Option<Duration>,
     pub(crate) idle: Option<Duration>,
+    pub(crate) handshake: Option<Duration>,
+    pub(crate) write: Option<Duration>,
     pub(crate) long_transaction: Option<Duration>,
     /// The shutdown flag, shared with every [`ShutdownHandle`].
     pub(crate) stop: Arc<Stop>,
@@ -459,6 +461,8 @@ where
                 stop_logged: AtomicBool::new(false),
                 idle_in_transaction: limit(config.idle_in_transaction_timeout),
                 idle: limit(config.idle_timeout),
+                handshake: limit(config.handshake_timeout),
+                write: limit(config.write_timeout),
                 long_transaction: limit(config.long_transaction_warning),
                 stop: handle.stop,
                 grace: config.shutdown_grace,
@@ -1047,25 +1051,33 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
     };
 
     // The handshake, waited for as any frame is, so a shutdown reaches a
-    // client that has not said HELLO yet too.
+    // client that has not said HELLO yet too. The whole HELLO has one
+    // deadline, so a client dripping a byte at a time meets it too
+    // (design 0032 Q1).
+    let hello_by = shared.handshake.map(|limit| Instant::now() + limit);
+    let left = || hello_by.map(|by| by.saturating_duration_since(Instant::now()));
     match wait_for_frame(
         shared,
         &mut reader,
         &mut timeouts,
-        None,
+        left(),
         &mut None,
         peer,
         false,
     )? {
         Wait::Ready => {}
         Wait::Closed => return Ok(()),
-        Wait::Idle | Wait::ShuttingDown => return shut(shared, stream, None),
+        Wait::Idle => return no_hello(stream, shared.handshake, peer),
+        Wait::ShuttingDown => return shut(shared, stream, None),
     }
-    let mut rest = Rest::new(shared, &mut reader, &mut timeouts, None, false);
+    let mut rest = Rest::new(shared, &mut reader, &mut timeouts, None, false).until(hello_by);
     let frame = match read_frame(&mut rest) {
         Ok(Some(frame)) => frame,
         Ok(None) => return Ok(()),
         Err(FrameError::Io(_)) if rest.shut => return shut(shared, stream, None),
+        Err(FrameError::Io(e)) if timed_out(&e) => {
+            return no_hello(stream, shared.handshake, peer);
+        }
         Err(e) => return frame_failed(stream, e),
     };
     let refused = match Request::decode(frame) {
@@ -1088,6 +1100,10 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
     // an open transaction back (design 0025 Q1).
     let mut session = Session::new(&*shared.db);
     let mut open: Option<Open> = None;
+    // A response that makes no progress for this long, because the client
+    // does not read, ends the connection, inside a transaction or out
+    // (design 0032 Q3).
+    timeouts.write(shared.write)?;
     loop {
         let in_transaction = session.in_transaction();
         let idle = if in_transaction {
@@ -1095,9 +1111,6 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
         } else {
             shared.idle
         };
-        if let Err(e) = timeouts.write(idle) {
-            return Err(rolled_back_on_error(session, e));
-        }
         let waited = wait_for_frame(
             shared,
             &mut reader,
@@ -1224,6 +1237,9 @@ struct Rest<'a, 'r, 's, F: Fs> {
     reader: &'a mut BufReader<&'r TcpStream>,
     timeouts: &'a mut Timeouts<'s>,
     idle: Option<Duration>,
+    /// A deadline for the whole frame, besides `idle` for each read: the
+    /// HELLO's (design 0032 Q1).
+    until: Option<Instant>,
     in_transaction: bool,
     /// Whether the read gave up because the server is shutting down.
     shut: bool,
@@ -1242,15 +1258,25 @@ impl<'a, 'r, 's, F: Fs> Rest<'a, 'r, 's, F> {
             reader,
             timeouts,
             idle,
+            until: None,
             in_transaction,
             shut: false,
         }
+    }
+
+    /// The same, giving up on the whole frame at `until`.
+    fn until(mut self, until: Option<Instant>) -> Self {
+        self.until = until;
+        self
     }
 }
 
 impl<F: Fs> Read for Rest<'_, '_, '_, F> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let idle_until = self.idle.map(|idle| Instant::now() + idle);
+        let idle_until = match (self.idle.map(|idle| Instant::now() + idle), self.until) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         loop {
             let now = Instant::now();
             let stop_at = self
@@ -1340,6 +1366,22 @@ fn idled<F: Fs>(
     // Whatever half-frame was read is dropped with the connection.
     let _ = stream.set_write_timeout(Some(LINGER));
     send_error(stream, code, message).map(|_| ())
+}
+
+/// Tells a client that did not finish its HELLO within `limit` so, with
+/// [`code::HANDSHAKE`], and closes (design 0032 Q2). The write waits at
+/// most [`LINGER`]: a client this slow may not read either.
+fn no_hello(stream: &TcpStream, limit: Option<Duration>, peer: SocketAddr) -> io::Result<()> {
+    let _ = stream.set_write_timeout(Some(LINGER));
+    send_error(stream, code::HANDSHAKE, no_hello_message(limit, peer)).map(|_| ())
+}
+
+/// Logs a HELLO that did not come within `limit`, and says what to tell
+/// the client.
+pub(crate) fn no_hello_message(limit: Option<Duration>, peer: SocketAddr) -> String {
+    let secs = limit.unwrap_or_default().as_secs_f64();
+    eprintln!("oakdb: {peer} did not finish its HELLO within {secs}s; closed");
+    format!("no HELLO within {secs}s; the connection closed")
 }
 
 /// Ends the session of a connection that idled past `idle`, rolling back
@@ -1461,6 +1503,8 @@ pub(crate) mod tests {
             stop_logged: AtomicBool::new(false),
             idle_in_transaction: None,
             idle: None,
+            handshake: None,
+            write: None,
             long_transaction: None,
             stop: Arc::default(),
             grace: Duration::ZERO,
@@ -1578,6 +1622,8 @@ pub(crate) mod tests {
             stop_logged: AtomicBool::new(false),
             idle_in_transaction: None,
             idle: None,
+            handshake: None,
+            write: None,
             long_transaction: None,
             stop: Arc::default(),
             grace: Duration::ZERO,

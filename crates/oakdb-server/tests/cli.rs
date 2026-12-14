@@ -621,7 +621,7 @@ fn the_server_logs_an_old_transaction_and_an_idle_close() {
 fn the_server_logs_a_rollback_when_a_client_stops_reading_inside_a_transaction() {
     // The write timeout cuts off a client that leaves a large result
     // unread; the log says the transaction went with it (review S5).
-    let (server, rx, _dir) = serve_logging(&["--idle-in-transaction-timeout", "1"]);
+    let (server, rx, _dir) = serve_logging(&["--write-timeout", "1"]);
     let mut stream = raw_session(server.port);
     assert_eq!(query_raw(&mut stream, "BEGIN"), Response::Done);
     assert_eq!(
@@ -702,5 +702,54 @@ fn when_the_server_shuts_down_on_a_transaction_the_cli_says_it_was_rolled_back()
         err.contains("connection closed by server; the open transaction was rolled back"),
         "{err}"
     );
+}
+
+#[test]
+fn serve_takes_the_handshake_and_write_limits_from_its_flags() {
+    use oakdb_server::protocol::{read_frame, write_frame, Request, Response, VERSION};
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = oakdb()
+        .args(["serve", "--io", IO_FLAG, "--port", "0"])
+        .args(["--handshake-timeout", "0.3", "--write-timeout", "5", "--data"])
+        .arg(dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let server = ServerProcess {
+        port: port_of(&first_line(&mut child)),
+        child,
+    };
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    let mut hello = Vec::new();
+    write_frame(&mut hello, &Request::Hello { version: VERSION }.encode()).unwrap();
+    let started = std::time::Instant::now();
+    s.write_all(&hello[..3]).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    match Response::decode(read_frame(&mut s).unwrap().unwrap()).unwrap() {
+        Response::Error { code, message } => {
+            assert_eq!(code, oakdb_server::protocol::code::HANDSHAKE);
+            assert!(message.contains("0.3s"), "{message}");
+        }
+        other => panic!("expected ERROR 0x42, got {other:?}"),
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+
+    let usage = text(&output_within(oakdb().args(["serve", "--help"]), "").stderr);
+    let usage = usage + &text(&output_within(oakdb().args(["serve", "--help"]), "").stdout);
+    assert!(
+        usage.contains("--handshake-timeout") && usage.contains("--write-timeout"),
+        "{usage}"
+    );
+    let out = output_within(
+        oakdb()
+            .args(["serve", "--io", IO_FLAG, "--write-timeout", "soon", "--data"])
+            .arg(dir.path()),
+        "",
+    );
+    assert_eq!(out.status.code(), Some(2));
 }
 }

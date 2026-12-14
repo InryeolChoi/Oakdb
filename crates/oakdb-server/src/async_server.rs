@@ -45,8 +45,8 @@ use crate::protocol::{
     FIRST_READ, VERSION,
 };
 use crate::server::{
-    error_frame, idle_error, respond, rolled_back_on_error, shut_session, timed_out, warn_if_old,
-    Lingering, Open, Shared, Slot, LINGER, SHUTTING_DOWN_MESSAGE, TICK,
+    error_frame, idle_error, no_hello_message, respond, rolled_back_on_error, shut_session,
+    timed_out, warn_if_old, Lingering, Open, Shared, Slot, LINGER, SHUTTING_DOWN_MESSAGE, TICK,
 };
 
 /// A connection: the socket, read through a buffer. Writes go straight
@@ -228,23 +228,32 @@ async fn serve<F: Fs>(shared: &Shared<F>, conn: &mut Conn, peer: SocketAddr) -> 
     let mut open: Option<Open> = None;
 
     // The handshake, waited for as any frame is, so a shutdown reaches a
-    // client that has not said HELLO yet too. Its writes have no limit,
-    // as in the thread server.
-    match wait_for_frame(shared, conn, None, &mut open, peer, false).await? {
+    // client that has not said HELLO yet too. The whole HELLO has one
+    // deadline, as in the thread server (design 0032 Q1).
+    let hello_by = shared.handshake.map(|limit| Instant::now() + limit);
+    let left = hello_by.map(|by| by.saturating_duration_since(Instant::now()));
+    match wait_for_frame(shared, conn, left, &mut open, peer, false).await? {
         Wait::Ready => {}
         Wait::Closed => return Ok(()),
-        Wait::Idle | Wait::ShuttingDown => {
-            return shut(shared, conn, None::<OwnedSession<F>>).await
-        }
+        Wait::Idle => return no_hello(conn, shared.handshake, peer).await,
+        Wait::ShuttingDown => return shut(shared, conn, None::<OwnedSession<F>>).await,
     }
     let mut stopped = false;
-    let frame = match read_frame(shared, conn, None, false, &mut stopped).await {
-        Ok(Some(frame)) => frame,
-        Ok(None) => return Ok(()),
-        Err(FrameError::Io(_)) if stopped => {
+    // Past the deadline the half-read frame is dropped with the
+    // connection, so losing it to the timer loses nothing.
+    let read = read_frame(shared, conn, None, false, &mut stopped);
+    let read = match hello_by {
+        Some(by) => tokio::time::timeout_at(tokio::time::Instant::from_std(by), read).await,
+        None => Ok(read.await),
+    };
+    let frame = match read {
+        Err(_elapsed) => return no_hello(conn, shared.handshake, peer).await,
+        Ok(Ok(Some(frame))) => frame,
+        Ok(Ok(None)) => return Ok(()),
+        Ok(Err(FrameError::Io(_))) if stopped => {
             return shut(shared, conn, None::<OwnedSession<F>>).await
         }
-        Err(e) => return frame_failed(conn, e, None).await,
+        Ok(Err(e)) => return frame_failed(conn, e, None).await,
     };
     let refused = match Request::decode(frame) {
         Ok(Request::Hello { version: VERSION }) => None,
@@ -292,7 +301,7 @@ async fn serve<F: Fs>(shared: &Shared<F>, conn: &mut Conn, peer: SocketAddr) -> 
             Err(FrameError::Io(e)) if timed_out(&e) => {
                 return idled(conn, session, idle, peer).await;
             }
-            Err(e) => return frame_failed(conn, e, idle).await,
+            Err(e) => return frame_failed(conn, e, shared.write).await,
         };
         let failed = match Request::decode(frame) {
             Ok(Request::Query(sql)) => {
@@ -306,7 +315,7 @@ async fn serve<F: Fs>(shared: &Shared<F>, conn: &mut Conn, peer: SocketAddr) -> 
                     (_, false) => None,
                 };
                 warn_if_old(shared, &mut open, peer);
-                if let Err(e) = send(conn, &response, idle).await {
+                if let Err(e) = send(conn, &response, shared.write).await {
                     return Err(rolled_back_on_error(session, e));
                 }
                 continue;
@@ -315,7 +324,7 @@ async fn serve<F: Fs>(shared: &Shared<F>, conn: &mut Conn, peer: SocketAddr) -> 
             Ok(Request::Hello { .. }) => (code::MALFORMED, "HELLO was already sent".to_string()),
             Err(e) => (code::MALFORMED, e.to_string()),
         };
-        if let Next::Close = send_error(conn, failed.0, failed.1, idle).await? {
+        if let Next::Close = send_error(conn, failed.0, failed.1, shared.write).await? {
             return Ok(());
         }
     }
@@ -572,6 +581,19 @@ async fn frame_failed(conn: &mut Conn, e: FrameError, limit: Option<Duration>) -
     }
 }
 
+/// Tells a client that did not finish its HELLO within `limit` so, with
+/// `0x42`, and closes (design 0032 Q2).
+async fn no_hello(conn: &mut Conn, limit: Option<Duration>, peer: SocketAddr) -> io::Result<()> {
+    send_error(
+        conn,
+        code::HANDSHAKE,
+        no_hello_message(limit, peer),
+        Some(LINGER),
+    )
+    .await
+    .map(|_| ())
+}
+
 /// The connection idled past its limit: rolls back what it held, tells it
 /// so, and closes.
 async fn idled<F: Fs>(
@@ -629,6 +651,8 @@ mod tests {
             stop_logged: AtomicBool::new(false),
             idle_in_transaction: None,
             idle: None,
+            handshake: None,
+            write: None,
             long_transaction: None,
             stop: Arc::default(),
             grace: Duration::ZERO,

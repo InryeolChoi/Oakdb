@@ -28,6 +28,8 @@ const LIMIT: Duration = Duration::from_millis(600);
 /// How long a test waits on the server before failing instead of hanging.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+const SLOW_WRITE_LIMIT: Duration = Duration::from_millis(2000);
+
 /// Rows in `big`, each about 100 bytes: a SELECT of them all is far more
 /// than a socket's buffers hold.
 const BIG_ROWS: usize = 40_000;
@@ -55,7 +57,8 @@ fn response(s: &mut TcpStream) -> Option<Response> {
 /// Whether the server has closed `s`: reads off whatever is left, then
 /// finds the end.
 fn closed(s: &mut TcpStream) -> bool {
-    s.set_read_timeout(Some(TIMEOUT)).unwrap();
+    // On a socket the server has already reset, macOS refuses the option.
+    let _ = s.set_read_timeout(Some(TIMEOUT));
     let mut sink = vec![0u8; 1 << 16];
     loop {
         match s.read(&mut sink) {
@@ -230,23 +233,29 @@ fn a_client_that_stops_reading_inside_a_transaction_is_let_go_and_rolled_back() 
 
 #[test]
 fn a_client_that_reads_slowly_but_steadily_gets_the_whole_answer() {
-    let (addr, _monitor) = start(config());
+    let (addr, _monitor) = start(config().with(|c| c.write_timeout = Some(SLOW_WRITE_LIMIT)));
     let mut s = said_hello(addr);
     s.write_all(&query_frame("SELECT id, v FROM big")).unwrap();
-    // 64 KiB every LIMIT / 4: slower than the server writes, never a
-    // whole limit without progress. The answer is about 4 MB, so this
-    // takes several limits.
+    // 64 KiB every LIMIT / 4, through a buffer as a real client reads:
+    // slower than the server writes, never a whole limit without
+    // progress. (Reading a few bytes at a time would not do: the
+    // receiver tells the sender of room only once enough has been read,
+    // so a trickle of small reads can look like no progress at all.) The
+    // answer is about 4 MB, so this takes several limits.
     struct Slow<'a>(&'a mut TcpStream);
     impl Read for Slow<'_> {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             thread::sleep(LIMIT / 4);
+            // A large read skips the buffer and comes here directly.
             let n = buf.len().min(64 * 1024);
             self.0.read(&mut buf[..n])
         }
     }
     s.set_read_timeout(Some(TIMEOUT)).unwrap();
     let started = Instant::now();
-    let frame = read_frame(&mut Slow(&mut s)).unwrap().unwrap();
+    let frame = read_frame(&mut std::io::BufReader::with_capacity(64 * 1024, Slow(&mut s)))
+        .unwrap()
+        .unwrap();
     assert!(started.elapsed() > LIMIT * 2, "too fast to show anything");
     match Response::decode(frame).unwrap() {
         Response::Rows { rows, .. } => assert_eq!(rows.len(), BIG_ROWS),
