@@ -148,9 +148,12 @@ fn oak_round_buckets_add_up_and_stay_under_max_batch() {
         let out = round(&config(system, Workload::Distinct, 16, 40));
         let e = out.engine.expect("engine counts");
         assert_eq!(e.batch_sizes.len(), BATCH_SIZE_BUCKETS);
-        assert_eq!(
-            e.batch_sizes.iter().sum::<u64>(),
-            e.batches,
+        // The counts are the difference of two `Db::stats`, read field by
+        // field: at each edge of the window a batch may be counted in its
+        // bucket before `batches`, or after, so allow one either side (as
+        // `oak_off_has_only_batches_of_one`). CI saw 92 against 91.
+        assert!(
+            e.batch_sizes.iter().sum::<u64>().abs_diff(e.batches) <= 1,
             "{system:?}: {out}"
         );
         assert!(e.largest_batch <= MAX_BATCH as u64, "{system:?}: {out}");
