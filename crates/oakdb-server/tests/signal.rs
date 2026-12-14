@@ -4,6 +4,9 @@
 //! off without an answer.
 #![cfg(unix)]
 
+#[macro_use]
+mod both;
+
 mod common;
 
 use std::collections::BTreeSet;
@@ -20,6 +23,8 @@ use oakdb_server::client::{Client, ClientError};
 use oakdb_server::protocol::code;
 use oakdb_sql::{Output, Value};
 
+both_io! {
+
 /// The WAL after a checkpoint: its header alone.
 const EMPTY_WAL: u64 = 20;
 
@@ -33,7 +38,7 @@ struct Serving {
 impl Serving {
     fn start(data: &Path, extra: &[&str]) -> Serving {
         let mut child = Command::new(env!("CARGO_BIN_EXE_oakdb"))
-            .args(["serve", "--port", "0", "--data"])
+            .args(["serve", "--io", IO_FLAG, "--port", "0", "--data"])
             .arg(data)
             .args(extra)
             .stdin(Stdio::null())
@@ -349,4 +354,5 @@ fn under_load_sigterm_answers_every_request_and_loses_no_commit() {
             );
         }
     }
+}
 }

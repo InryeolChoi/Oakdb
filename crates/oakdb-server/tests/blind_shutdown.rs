@@ -12,6 +12,9 @@
 
 #![cfg(unix)]
 
+#[macro_use]
+mod both;
+
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -22,6 +25,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+both_io! {
 
 const BIN: &str = env!("CARGO_BIN_EXE_oakdb");
 
@@ -63,7 +68,7 @@ impl Srv {
             .arg("serve")
             .arg("--data")
             .arg(dir)
-            .args(["--port", "0"])
+            .args(["--port", "0", "--io", IO_FLAG])
             .args(extra)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -807,4 +812,5 @@ fn under_load_every_request_gets_a_reply_and_every_acked_commit_survives() {
         total.1 += r;
     }
     eprintln!("load: {} acked, {} answered with 0x49", total.0, total.1);
+}
 }

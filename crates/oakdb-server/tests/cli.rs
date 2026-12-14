@@ -2,6 +2,9 @@
 //! and `oakdb cli` run as child processes, plus how the CLI cuts input into
 //! statements and prints results.
 
+#[macro_use]
+mod both;
+
 use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
 use std::os::unix::process::CommandExt;
@@ -16,6 +19,8 @@ use oakdb_server::protocol::{read_frame, write_frame, Request, Response, VERSION
 mod common;
 use common::{first_line, output_within};
 use oakdb_sql::{Output, Value};
+
+both_io! {
 
 #[test]
 fn a_statement_ends_at_a_semicolon_outside_quotes() {
@@ -138,7 +143,7 @@ fn oakdb() -> Command {
 
 fn serve(data: &std::path::Path) -> ServerProcess {
     let mut child = oakdb()
-        .args(["serve", "--port", "0", "--data"])
+        .args(["serve", "--io", IO_FLAG, "--port", "0", "--data"])
         .arg(data)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -240,7 +245,7 @@ fn serve_refuses_to_start_on_a_bad_allowlist_line() {
     std::fs::write(&list, "10.0.0.5\n10.0.0.5/24\n").unwrap();
     let out = output_within(
         oakdb()
-            .args(["serve", "--port", "0", "--data"])
+            .args(["serve", "--io", IO_FLAG, "--port", "0", "--data"])
             .arg(dir.path().join("db"))
             .arg("--allow-file")
             .arg(&list),
@@ -256,14 +261,14 @@ fn serve_refuses_a_bad_allow_flag_and_needs_a_data_directory() {
     let dir = tempfile::tempdir().unwrap();
     let out = output_within(
         oakdb()
-            .args(["serve", "--port", "0", "--allow", "::1", "--data"])
+            .args(["serve", "--io", IO_FLAG, "--port", "0", "--allow", "::1", "--data"])
             .arg(dir.path()),
         "",
     );
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("IPv6"), "{}", text(&out.stderr));
 
-    let out = output_within(oakdb().args(["serve", "--port", "0"]), "");
+    let out = output_within(oakdb().args(["serve", "--io", IO_FLAG, "--port", "0"]), "");
     assert_eq!(out.status.code(), Some(2));
     assert!(
         text(&out.stderr).contains("--data"),
@@ -288,7 +293,7 @@ fn help_after_a_subcommand_prints_the_usage_and_succeeds() {
     for args in [
         &["serve", "--help"][..],
         &["cli", "--help"],
-        &["serve", "--port", "0", "-h"],
+        &["serve", "--io", IO_FLAG, "--port", "0", "-h"],
         &["--help"],
     ] {
         let out = output_within(oakdb().args(args), "");
@@ -302,7 +307,7 @@ fn help_after_a_subcommand_prints_the_usage_and_succeeds() {
 fn the_server_logs_each_connection_opening_and_closing() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = oakdb()
-        .args(["serve", "--port", "0", "--data"])
+        .args(["serve", "--io", IO_FLAG, "--port", "0", "--data"])
         .arg(dir.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -372,7 +377,7 @@ fn a_server_started_with_a_soft_limit_of_256_files_takes_300_clients() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = with_fd_limit(
         oakdb()
-            .args(["serve", "--port", "0", "--data"])
+            .args(["serve", "--io", IO_FLAG, "--port", "0", "--data"])
             .arg(dir.path()),
         256,
         None,
@@ -411,7 +416,7 @@ fn a_server_whose_hard_limit_is_too_low_refuses_to_start_and_says_what_to_do() {
     let out = output_within(
         with_fd_limit(
             oakdb()
-                .args(["serve", "--port", "0", "--data"])
+                .args(["serve", "--io", IO_FLAG, "--port", "0", "--data"])
                 .arg(dir.path()),
             300,
             Some(300),
@@ -506,7 +511,7 @@ impl std::io::Read for Pausing {
 
 #[test]
 fn when_the_server_closes_on_a_transaction_the_cli_says_it_was_rolled_back_and_exits_1() {
-    let addr = in_process(oakdb_server::server::Config::default().with(|c| {
+    let addr = in_process(io_config().with(|c| {
         // Long enough that a slow runner never trips it between BEGIN and
         // INSERT, short against the two-second pause below.
         c.idle_in_transaction_timeout = Some(Duration::from_millis(500));
@@ -537,7 +542,7 @@ fn when_the_server_closes_on_a_transaction_the_cli_says_it_was_rolled_back_and_e
 fn serve_logging(options: &[&str]) -> (ServerProcess, mpsc::Receiver<String>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let mut child = oakdb()
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--io", IO_FLAG, "--port", "0"])
         .args(options)
         .arg("--data")
         .arg(dir.path())
@@ -652,7 +657,7 @@ fn the_server_logs_a_rollback_when_a_client_stops_reading_inside_a_transaction()
 /// pauses in the middle of a session.
 fn shut_down_during_pause(first: &[u8], then: &[u8]) -> (u8, String) {
     let db = oakdb::Db::open_with(oakdb::fs::sim::SimFs::new(), "/oak").unwrap();
-    let config = oakdb_server::server::Config::default().with(|c| {
+    let config = io_config().with(|c| {
         c.port = 0;
         c.shutdown_grace = Duration::ZERO;
     });
@@ -697,4 +702,5 @@ fn when_the_server_shuts_down_on_a_transaction_the_cli_says_it_was_rolled_back()
         err.contains("connection closed by server; the open transaction was rolled back"),
         "{err}"
     );
+}
 }

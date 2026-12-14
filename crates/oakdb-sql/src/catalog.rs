@@ -6,8 +6,7 @@
 //! transaction, rather than cached: a cache would need rules for when it
 //! goes stale once statements can share a transaction (#35).
 
-use oakdb::fs::Fs;
-use oakdb::Txn;
+use oakdb::{DbHandle, TxnOn};
 
 use crate::encoding::{column_type_of, tag_of, Reader, CATALOG_PREFIX};
 use crate::{ColumnType, SqlError};
@@ -153,7 +152,7 @@ pub(crate) fn decode(name: &str, bytes: &[u8]) -> Result<Table, SqlError> {
 }
 
 /// Table `name`, if it exists.
-pub(crate) fn find<F: Fs>(txn: &Txn<'_, F>, name: &str) -> Result<Option<Table>, SqlError> {
+pub(crate) fn find<H: DbHandle>(txn: &TxnOn<H>, name: &str) -> Result<Option<Table>, SqlError> {
     match txn.get(&table_key(name))? {
         None => Ok(None),
         Some(bytes) => decode(name, &bytes).map(Some),
@@ -161,12 +160,12 @@ pub(crate) fn find<F: Fs>(txn: &Txn<'_, F>, name: &str) -> Result<Option<Table>,
 }
 
 /// Table `name`, or [`SqlError::NoSuchTable`].
-pub(crate) fn get<F: Fs>(txn: &Txn<'_, F>, name: &str) -> Result<Table, SqlError> {
+pub(crate) fn get<H: DbHandle>(txn: &TxnOn<H>, name: &str) -> Result<Table, SqlError> {
     find(txn, name)?.ok_or_else(|| SqlError::NoSuchTable(name.to_owned()))
 }
 
 /// Stores a new table's description.
-pub(crate) fn put<F: Fs>(txn: &mut Txn<'_, F>, table: &Table) -> Result<(), SqlError> {
+pub(crate) fn put<H: DbHandle>(txn: &mut TxnOn<H>, table: &Table) -> Result<(), SqlError> {
     txn.put(&table_key(&table.name), &encode(table))?;
     Ok(())
 }
@@ -175,7 +174,7 @@ pub(crate) fn put<F: Fs>(txn: &mut Txn<'_, F>, table: &Table) -> Result<(), SqlE
 /// CREATE TABLE that fails throws the counter's move away along with the
 /// table, so its id goes to the next table; no row was ever stored under
 /// it.
-pub(crate) fn next_table_id<F: Fs>(txn: &mut Txn<'_, F>) -> Result<u32, SqlError> {
+pub(crate) fn next_table_id<H: DbHandle>(txn: &mut TxnOn<H>) -> Result<u32, SqlError> {
     let id = match txn.get(&NEXT_TABLE_ID_KEY)? {
         None => 1,
         Some(bytes) => u32::from_be_bytes(

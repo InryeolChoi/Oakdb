@@ -2,6 +2,9 @@
 //! handle is pulled by the test, not by a signal, so each scene is
 //! deterministic. `signal.rs` sends the real signals to the binary.
 
+#[macro_use]
+mod both;
+
 use std::io::{ErrorKind, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
@@ -17,6 +20,8 @@ use oakdb_server::server::{
     Config, Monitor, Server, Shutdown, ShutdownHandle, SHUTDOWN_MARGIN, SHUTTING_DOWN_MESSAGE,
 };
 use oakdb_sql::{Output, Value};
+
+both_io! {
 
 /// How long a test waits on the server before failing instead of hanging.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -42,7 +47,7 @@ impl Running {
 }
 
 fn config(grace: Duration) -> Config {
-    Config::default().with(|c| {
+    io_config().with(|c| {
         c.port = 0;
         c.shutdown_grace = grace;
     })
@@ -592,4 +597,5 @@ fn a_hello_finished_after_the_shutdown_started_gets_0x49_not_ready() {
     expect_shutting_down(&mut a);
     let (report, _) = server.shut_down();
     assert!(report.is_clean(), "{report:?}");
+}
 }
