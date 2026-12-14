@@ -30,20 +30,38 @@
 //! (ADR 0007, design 0012): it does not retry, the commit that hit the
 //! failure gets [`Error::OutcomeUnknown`], and every request after it gets
 //! [`Error::Stopped`]. Opening the database again recovers it.
+//!
+//! Threads share a database (`&Db` in a scope, or `Arc<Db>`) and run
+//! transactions at once (issue #27, design 0018). Commits and checkpoints
+//! go, in the order they come, to the commit thread, which alone touches
+//! the files. It takes the commits waiting for it as one batch, which
+//! shares one WAL write and one sync (issue #28, design 0021). It holds no lock while it syncs: transactions
+//! begin, read and end meanwhile, and a commit shows only once it is
+//! synced.
 
-use std::collections::{btree_map, BTreeMap, BTreeSet};
+use std::any::Any;
+use std::collections::{btree_map, BTreeMap, BTreeSet, HashSet};
 use std::iter::{FusedIterator, Peekable};
+use std::marker::PhantomData;
 use std::ops::{Bound, RangeBounds};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Instant;
 
 use crate::checkpoint;
 use crate::checksum;
+use crate::commit_queue::{self, Handler, Queue};
 use crate::conflict::RecentWrites;
 use crate::error::{Error, Result, MAX_KEY_LEN, MAX_VALUE_LEN};
 use crate::fs::{Fs, FsFile, StdFs};
 use crate::meta::{Meta, Slot, META_LEN};
 use crate::page::{Page, PAGE_SIZE};
+use crate::planted::PlantedBug;
+use crate::sync::{Mutex, MutexGuard};
+use crate::ticket::{Answer, CommitTicket};
 use crate::tree::{Cursor, Tree};
 use crate::wal::{self, Replayed, Tail, Wal, CUT_FILE, HEADER_LEN, WAL_FILE};
 
@@ -55,23 +73,162 @@ pub const DATA_FILE: &str = "oakdb.data";
 /// become a setting of the database.
 pub const CHECKPOINT_AFTER: u64 = 4 * 1024 * 1024;
 
-/// An open database.
+/// The name of the thread that commits and checkpoints (design 0018). It
+/// is public so that tests and tools can tell that thread apart, in a
+/// debugger, `top -H`, or a test that checks which thread syncs.
+pub const COMMIT_THREAD: &str = "oakdb-commit";
+
+/// The most commits the commit thread takes into one batch, which shares
+/// one WAL write and one sync (issue #28, design 0021). Commits waiting
+/// beyond it go in the next batch, in the order they came.
+pub const MAX_BATCH: usize = 128;
+
+/// How many buckets [`Stats::batch_sizes`] has: batches of 1, 2-3, 4-7,
+/// ..., 64-127, and [`MAX_BATCH`] (128) or more (issue #30, design 0026
+/// Q1).
+pub const BATCH_SIZE_BUCKETS: usize = 8;
+
+/// What the commit thread did since the database was opened, from
+/// [`Db::stats`] (issue #28, design 0021). Several commits sharing one sync
+/// show as `wal_syncs < commits`. A batch holds the commits that passed and
+/// those that conflicted, so the mean batch is
+/// `(commits + conflicts + in_doubt) / batches`, not `commits / batches`.
+/// The numbers are read one by one while the commit thread works, so they
+/// may be a moment apart: `commits` can briefly exceed `received`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Stats {
+    /// Requests sent to the commit thread, commits and checkpoints. A
+    /// request is counted once it is waiting there, so just after it is
+    /// sent: seeing the count means the request is queued.
+    pub received: u64,
+    /// Commits answered `Ok` that had writes.
+    pub commits: u64,
+    /// Commits that failed with [`Error::Conflict`].
+    pub conflicts: u64,
+    /// Batches of commits the commit thread took, one or more each.
+    pub batches: u64,
+    /// Syncs of the WAL that commits made: one per batch that changed
+    /// anything. Checkpoints' syncs are not counted.
+    pub wal_syncs: u64,
+    /// The most commits one batch held, conflicting ones included, as
+    /// [`MAX_BATCH`] counts them.
+    pub largest_batch: u64,
+    // What the benchmark reads to explain its numbers (issue #30, design
+    // 0026 Q1).
+    /// How many batches held each number of commits, conflicting ones
+    /// included: bucket `i` counts batches of `2^i` to `2^(i+1) - 1`
+    /// commits, and the last one every batch of 128 or more. They add up
+    /// to `batches`.
+    pub batch_sizes: [u64; BATCH_SIZE_BUCKETS],
+    /// Nanoseconds the commit thread spent writing batches to the WAL and
+    /// syncing them, almost all of it in the sync.
+    pub wal_write_nanos: u64,
+    /// Commits answered [`Error::OutcomeUnknown`]: those that passed the
+    /// conflict check in the batch whose write or sync failed.
+    pub in_doubt: u64,
+    /// Transactions open now: begun and not yet committed, rolled back or
+    /// dropped (issue #37, design 0025 Q7). Each holds the tree it began
+    /// on in memory.
+    pub open_transactions: u64,
+    /// Commits whose written keys are kept now because a transaction open
+    /// now began before them: the size of the table conflicts are checked
+    /// against. It grows with every commit while the oldest open
+    /// transaction lives, and falls back once it ends.
+    pub kept_commits: u64,
+}
+
+/// An open database. Threads can share it: it is `Send` and `Sync`.
 pub struct Db<F: Fs = StdFs> {
-    /// The data file, held open for its lock. Checkpoints write it.
-    file: F::File,
-    /// Where commits go. Only taken while holding `committed` for now; a lock of
-    /// its own so the commit thread (ADR 0006, #27) can later write the
-    /// WAL while readers take the tree.
-    wal: Mutex<Wal<F::File>>,
-    /// The committed tree, and the keys recent commits wrote. Commits hold
-    /// the lock while they check for conflicts and write, so they happen
-    /// one at a time, and swap in a new tree when done. A transaction keeps
-    /// the tree it began on, so commits never change it under it.
+    /// What transactions share with the commit thread.
+    shared: Arc<Shared>,
+    /// Where commits and checkpoints go, to the commit thread. Closed when
+    /// the database is dropped.
+    requests: Arc<Queue<Request>>,
+    /// The commit thread, which holds the files. Joined when the database
+    /// is dropped. `None` only then.
+    thread: Option<JoinHandle<()>>,
+    /// The file system the files came from.
+    fs: PhantomData<fn() -> F>,
+}
+
+/// What transactions share with the commit thread.
+struct Shared {
+    /// The committed tree, and the keys recent commits wrote. Held only for
+    /// moments: to begin or end a transaction, and by the commit thread to
+    /// check for conflicts and to swap in a new tree, never while it syncs.
+    /// A transaction keeps the tree it began on, so commits never change
+    /// it under it.
     committed: Mutex<Committed>,
+    /// The bug planted, if any (issue #29).
+    #[cfg(feature = "planted-bugs")]
+    bug: Option<PlantedBug>,
     /// Why the engine stopped, once a write or sync failed. Set at most
-    /// once, while holding `committed`, and never cleared: this process does not
-    /// trust the files again (design 0012).
+    /// once, by the commit thread, and never cleared: this process does
+    /// not trust the files again (design 0012).
     stopped: OnceLock<Arc<Error>>,
+    /// What [`Db::stats`] reports.
+    counters: Counters,
+}
+
+/// The numbers of [`Stats`], kept as the commit thread works. Each is
+/// written by one side only: `received` by the threads that send requests,
+/// the rest by the commit thread, before it answers.
+#[derive(Default)]
+struct Counters {
+    received: AtomicU64,
+    commits: AtomicU64,
+    conflicts: AtomicU64,
+    batches: AtomicU64,
+    wal_syncs: AtomicU64,
+    largest_batch: AtomicU64,
+    batch_sizes: [AtomicU64; BATCH_SIZE_BUCKETS],
+    wal_write_nanos: AtomicU64,
+    in_doubt: AtomicU64,
+}
+
+impl Counters {
+    fn stats(&self) -> Stats {
+        Stats {
+            received: self.received.load(Ordering::Relaxed),
+            commits: self.commits.load(Ordering::Relaxed),
+            conflicts: self.conflicts.load(Ordering::Relaxed),
+            batches: self.batches.load(Ordering::Relaxed),
+            wal_syncs: self.wal_syncs.load(Ordering::Relaxed),
+            largest_batch: self.largest_batch.load(Ordering::Relaxed),
+            batch_sizes: self
+                .batch_sizes
+                .each_ref()
+                .map(|count| count.load(Ordering::Relaxed)),
+            wal_write_nanos: self.wal_write_nanos.load(Ordering::Relaxed),
+            in_doubt: self.in_doubt.load(Ordering::Relaxed),
+            open_transactions: 0,
+            kept_commits: 0,
+        }
+    }
+}
+
+/// A transaction's writes: the last write to each key, `Some(value)` for a
+/// put, `None` for a delete.
+type Writes = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+
+/// Work for the commit thread: a commit, or a checkpoint with where to
+/// answer it.
+type Request = commit_queue::Request<Waiting, Answer>;
+
+/// The commit thread's own state: the files, and the latest tree.
+struct Committer<File: FsFile> {
+    shared: Arc<Shared>,
+    /// The data file, held open for its lock. Checkpoints write it.
+    file: File,
+    /// Where commits go.
+    wal: Wal<File>,
+    /// The latest committed tree, the same as `shared`'s: kept here too so
+    /// building the next commit takes no lock.
+    tree: Arc<Tree>,
+    /// The most commits one batch takes: [`MAX_BATCH`], unless the
+    /// database was opened with another for a benchmark.
+    max_batch: usize,
 }
 
 /// What commits change, under one lock, so a transaction's snapshot and
@@ -100,7 +257,30 @@ impl<F: Fs> Db<F> {
     /// Opens the database in directory `path`, doing all file access through
     /// `fs`.
     pub fn open_with(fs: F, path: impl AsRef<Path>) -> Result<Self> {
-        let dir = path.as_ref();
+        Self::open_planted(fs, path.as_ref(), None, MAX_BATCH)
+    }
+
+    /// Opens the database as [`Db::open_with`] does, with batches of at
+    /// most `max_batch` commits instead of [`MAX_BATCH`]: 1 turns group
+    /// commit off, for a benchmark to compare (issue #30, design 0026 Q5).
+    ///
+    /// # Panics
+    ///
+    /// If `max_batch` is 0: a batch holds at least one commit.
+    #[cfg(feature = "bench-knobs")]
+    pub fn open_with_max_batch(fs: F, path: impl AsRef<Path>, max_batch: usize) -> Result<Self> {
+        assert!(max_batch > 0, "a batch holds at least one commit");
+        Self::open_planted(fs, path.as_ref(), None, max_batch)
+    }
+
+    /// Opens the database as [`Db::open_with`] does, with `bug` planted in
+    /// it, for a test to see the history checker find it (issue #29).
+    #[cfg(feature = "planted-bugs")]
+    pub fn open_with_bug(fs: F, path: impl AsRef<Path>, bug: PlantedBug) -> Result<Self> {
+        Self::open_planted(fs, path.as_ref(), Some(bug), MAX_BATCH)
+    }
+
+    fn open_planted(fs: F, dir: &Path, bug: Option<PlantedBug>, max_batch: usize) -> Result<Self> {
         fs.create_dir_all(dir)?;
         let file = fs.open(&dir.join(DATA_FILE))?;
         file.try_lock().map_err(|e| match e.kind() {
@@ -201,14 +381,36 @@ impl<F: Fs> Db<F> {
                 tree
             }
         };
-        Ok(Db {
-            file,
-            wal: Mutex::new(wal),
+        let tree = Arc::new(tree);
+        #[cfg(not(feature = "planted-bugs"))]
+        let _ = bug;
+        let shared = Arc::new(Shared {
             committed: Mutex::new(Committed {
-                tree: Arc::new(tree),
+                tree: Arc::clone(&tree),
                 recent: RecentWrites::default(),
             }),
             stopped: OnceLock::new(),
+            #[cfg(feature = "planted-bugs")]
+            bug,
+            counters: Counters::default(),
+        });
+        let committer = Committer {
+            shared: Arc::clone(&shared),
+            file,
+            wal,
+            tree,
+            max_batch,
+        };
+        let requests = Arc::new(Queue::new());
+        let queue = Arc::clone(&requests);
+        let thread = std::thread::Builder::new()
+            .name(COMMIT_THREAD.into())
+            .spawn(move || committer.run(&queue))?;
+        Ok(Db {
+            shared,
+            requests,
+            thread: Some(thread),
+            fs: PhantomData,
         })
     }
 
@@ -216,22 +418,34 @@ impl<F: Fs> Db<F> {
     /// whatever is committed while it runs (issue #25). Holding it holds
     /// that version of the tree in memory: pages commits change after this
     /// are copies, so the ones it reads stay until it ends. It takes the
-    /// tree's lock for a moment, so it waits while a commit syncs (#27 and
-    /// #28 are to let commits sync without the lock).
+    /// tree's lock for a moment; commits do not hold it while they sync.
     pub fn begin(&self) -> Txn<'_, F> {
-        let mut committed = self.committed();
-        Txn {
-            db: self,
-            snapshot: Arc::clone(&committed.tree),
-            begun_after: committed.recent.begin(),
-            writes: BTreeMap::new(),
-        }
+        TxnOn::begin(self)
+    }
+
+    /// Starts a transaction as [`Db::begin`] does, holding the database
+    /// rather than borrowing it: an [`OwnedTxn`] can go anywhere, a task
+    /// of an async runtime included, and the database stays while it lives
+    /// (issue #66, design 0030 Q2).
+    pub fn begin_owned(self: &Arc<Self>) -> OwnedTxn<F> {
+        TxnOn::begin(Arc::clone(self))
     }
 
     /// How many pages the database uses, free ones included, counting the
     /// two meta pages: what its data file holds once checkpointed.
     pub fn page_count(&self) -> u64 {
-        self.committed().tree.meta().page_count
+        self.shared.committed().tree.meta().page_count
+    }
+
+    /// What the commit thread did since the database was opened, and how
+    /// many transactions are open now with the commits kept for them. The
+    /// last two are read under the tree's lock, taken for a moment.
+    pub fn stats(&self) -> Stats {
+        let mut stats = self.shared.counters.stats();
+        let committed = self.shared.committed();
+        stats.open_transactions = committed.recent.open_transactions() as u64;
+        stats.kept_commits = committed.recent.kept_commits() as u64;
+        stats
     }
 
     /// Moves the pages the WAL holds to the data file and empties the WAL,
@@ -245,12 +459,11 @@ impl<F: Fs> Db<F> {
     /// commit is still there then. It is not [`Error::OutcomeUnknown`]: a
     /// checkpoint changes nothing the database holds, so no commit's
     /// outcome is in doubt, wherever it stopped.
+    ///
+    /// It runs on the commit thread, after the commits that came before it.
     pub fn checkpoint(&self) -> Result<()> {
-        let committed = self.committed();
-        // Checked holding the lock, so a commit that failed while this one
-        // waited for it is seen, and nothing is written after a failure.
         self.check_running()?;
-        checkpoint::run(&self.file, &mut self.wal(), &committed.tree).inspect_err(|e| self.stop(e))
+        self.ask(Request::Checkpoint)
     }
 
     /// Checkpoints and closes the database. Every committed transaction is
@@ -259,6 +472,68 @@ impl<F: Fs> Db<F> {
     /// and every commit acknowledged before is kept all the same.
     pub fn close(self) -> Result<()> {
         self.checkpoint()
+    }
+
+    /// Fails with [`Error::Stopped`] if the engine stopped, as every
+    /// request after the failure does. [`Db::begin`] cannot fail, so a
+    /// caller that wants to refuse a transaction at its start (the SQL
+    /// layer's BEGIN) asks this first.
+    pub fn check_running(&self) -> Result<()> {
+        self.shared.check_running()
+    }
+
+    /// Sends the commit thread the request `request` makes of where to
+    /// answer, and waits for the answer. The commit thread answers every
+    /// request until the database is dropped, even after it panicked
+    /// ([`Committer::guarded`]).
+    fn ask(&self, request: impl FnOnce(Answer) -> Request) -> Result<()> {
+        self.send(request).wait()
+    }
+
+    /// Sends the commit thread the request `request` makes of where to
+    /// answer, and returns the ticket the answer comes to, without waiting.
+    fn send(&self, request: impl FnOnce(Answer) -> Request) -> CommitTicket {
+        let (ticket, answer) = CommitTicket::new();
+        self.requests.send(request(answer));
+        // Counted once it waits there, so a test that sees the count knows
+        // the request is queued (design 0021 Q6).
+        bump(&self.shared.counters.received, 1);
+        ticket
+    }
+}
+
+impl<F: Fs> Drop for Db<F> {
+    /// Stops the commit thread and waits for it, so the files are closed
+    /// and their lock is free when this returns. No request can be sent
+    /// meanwhile: each is sent through a borrow of the database, or an
+    /// `Arc` of it. Commits sent and not yet answered, whose tickets
+    /// outlive the database, are answered first: the commit thread takes
+    /// what is queued before it ends.
+    fn drop(&mut self) {
+        self.requests.close();
+        if let Some(thread) = self.thread.take() {
+            // A commit thread that panicked already made its requester
+            // panic; another panic here, perhaps while unwinding, helps no
+            // one.
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Shared {
+    /// Whether `bug` is planted. Always false without the `planted-bugs`
+    /// feature: the code it guards is still compiled, but the optimizer
+    /// removes it. Only the public API (`PlantedBug`, `Db::open_with_bug`)
+    /// is behind the feature.
+    #[inline(always)]
+    fn planted(&self, bug: PlantedBug) -> bool {
+        #[cfg(feature = "planted-bugs")]
+        return self.bug == Some(bug);
+        #[cfg(not(feature = "planted-bugs"))]
+        {
+            let _ = bug;
+            false
+        }
     }
 
     /// Fails with [`Error::Stopped`] if the engine stopped.
@@ -270,29 +545,431 @@ impl<F: Fs> Db<F> {
     }
 
     /// Stops the engine because of `cause`, the error the failing call
-    /// returns, which every request after it reports. Called holding
-    /// `tree`, so the first failure is the one kept.
+    /// returns, which every request after it reports. Only the commit
+    /// thread calls it, one request at a time, so the first failure is the
+    /// one kept.
     fn stop(&self, cause: &Error) {
         let _ = self.stopped.set(Arc::new(cause.clone()));
     }
 
-    fn wal(&self) -> MutexGuard<'_, Wal<F::File>> {
-        self.wal.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn committed(&self) -> MutexGuard<'_, Committed> {
         // A panic while holding the lock cannot leave the tree half changed:
-        // commits change a copy and swap it in at the end, and record their
-        // keys after that.
+        // the commit thread changes a copy and records the keys before it
+        // swaps the copy in.
         self.committed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// A transaction. It reads the snapshot taken when it began, with its own
-/// writes on top. Its writes stay private until [`Txn::commit`]; dropping
-/// it without committing throws them away.
+/// A commit waiting in a batch: the transaction's writes, the number of
+/// the last commit in its snapshot, and where to answer it. The answer is
+/// taken once sent, so a batch that panics part way knows who is left.
+///
+/// The transaction ends when its commit is answered, not when it was
+/// sent: until it is judged, the commits since `begun_after` have to be
+/// kept for its conflict check, and the requester may have let go of
+/// everything but its ticket (issue #66, design 0030 Q3).
+struct Waiting {
+    writes: Writes,
+    begun_after: u64,
+    answer: Option<Answer>,
+    shared: Arc<Shared>,
+}
+
+impl Waiting {
+    fn new(writes: Writes, begun_after: u64, answer: Answer, shared: Arc<Shared>) -> Self {
+        Waiting {
+            writes,
+            begun_after,
+            answer: Some(answer),
+            shared,
+        }
+    }
+
+    /// Ends the transaction, then answers it: a requester that sees the
+    /// answer sees the transaction ended too.
+    fn answer(&mut self, result: Result<()>) {
+        if let Some(answer) = self.answer.take() {
+            self.shared.committed().recent.end(self.begun_after);
+            // A requester that is gone (it dropped its ticket) needs no
+            // answer.
+            answer.send(result);
+        }
+    }
+}
+
+impl Drop for Waiting {
+    /// Ends the transaction of a commit dropped unanswered, a bug, so
+    /// commits are not kept for it forever. Its requester panics
+    /// ([`Answer`]).
+    fn drop(&mut self) {
+        if self.answer.is_some() {
+            self.shared.committed().recent.end(self.begun_after);
+        }
+    }
+}
+
+/// What the conflict check decided for one commit of a batch.
+enum Verdict {
+    /// It writes: it goes on the batch's tree.
+    Passed,
+    /// A recorded commit wrote one of its keys: answered at once.
+    Lost(Error),
+    /// A commit ahead in the same batch wrote one of its keys: answered once
+    /// the batch shows (or failed), so a transaction begun after the answer
+    /// reads the winner's write, as [`Error::Conflict`] promises.
+    LostInBatch(Error),
+}
+
+impl<File: FsFile> Committer<File> {
+    /// Answers requests in the order they came until the database is
+    /// dropped. Commits go in batches (issue #28, design 0021): see
+    /// [`commit_queue::serve`].
+    fn run(mut self, requests: &Queue<Request>) {
+        let max_batch = self.max_batch;
+        commit_queue::serve(&mut self, requests, max_batch);
+    }
+
+    /// Runs `work`, the request being answered. If it panics, a bug, it
+    /// returns `failed` of the panic's message and the engine stops, so
+    /// every request after it gets [`Error::Stopped`] instead of a panic in
+    /// its caller's thread. A commit that panicked gets
+    /// [`Error::OutcomeUnknown`]: it may have reached the WAL.
+    ///
+    /// The thread's state may be half changed after a panic, which is why
+    /// unwinding is safe to catch here: the engine stops, and every request
+    /// checks that first, so nothing reads that state again.
+    fn guarded<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> T,
+        failed: fn(Arc<std::io::Error>) -> Error,
+    ) -> Result<T> {
+        panic::catch_unwind(AssertUnwindSafe(|| work(self))).map_err(|payload| {
+            let e = failed(Arc::new(std::io::Error::other(format!(
+                "the commit thread panicked: {}",
+                panic_message(payload.as_ref())
+            ))));
+            self.shared.stop(&e);
+            e
+        })
+    }
+
+    /// Commits `batch`, in the order it came, and answers each: see
+    /// [`Txn::commit`]. The commits that pass the conflict check go on one
+    /// copy of the tree, which goes to the WAL as one commit with one sync
+    /// (ADR 0007: after a power cut a batch is all there or not at all),
+    /// and shows once that sync is done. A commit that lost to a recorded
+    /// commit is answered at once; one that lost to a commit ahead in the
+    /// batch, only once the batch shows or failed (design 0021 Q2).
+    fn commit_batch(&mut self, batch: &mut [Waiting]) {
+        // The check that matters: a commit that was waiting here when the
+        // batch ahead of it failed writes nothing. The caller's check
+        // before sending only saves a trip.
+        if let Err(e) = self.shared.check_running() {
+            for waiting in batch {
+                waiting.answer(Err(e.clone()));
+            }
+            return;
+        }
+        let counters = &self.shared.counters;
+        bump(&counters.batches, 1);
+        counters
+            .largest_batch
+            .fetch_max(batch.len() as u64, Ordering::Relaxed);
+        bump(&counters.batch_sizes[batch_size_bucket(batch.len())], 1);
+        let (verdicts, next) = self.judge(batch);
+        let mut passed = Vec::new();
+        let mut later = Vec::new();
+        for (at, verdict) in verdicts.into_iter().enumerate() {
+            match verdict {
+                Verdict::Passed => passed.push(at),
+                Verdict::Lost(e) => {
+                    bump(&self.shared.counters.conflicts, 1);
+                    batch[at].answer(Err(e));
+                }
+                Verdict::LostInBatch(e) => {
+                    bump(&self.shared.counters.conflicts, 1);
+                    later.push((at, e));
+                }
+            }
+        }
+        if let Some(mut next) = next {
+            let early = self.shared.planted(PlantedBug::PublishBeforeSync);
+            if early {
+                let commits = passed.iter().map(|&at| batch[at].writes.clone()).collect();
+                self.publish(Tree::clone(&next), commits);
+            }
+            if let Err(e) = self.write(&mut next) {
+                bump(&self.shared.counters.in_doubt, passed.len() as u64);
+                for &at in &passed {
+                    batch[at].answer(Err(e.clone()));
+                }
+                answer_later(batch, later);
+                return;
+            }
+            if self.shared.planted(PlantedBug::AnswerBeforePublish) {
+                for &at in &passed {
+                    batch[at].answer(Ok(()));
+                }
+                std::thread::yield_now();
+            }
+            if !early {
+                let commits: Vec<Writes> = passed
+                    .iter()
+                    .map(|&at| std::mem::take(&mut batch[at].writes))
+                    .collect();
+                self.publish(next, commits);
+            }
+            bump(&self.shared.counters.commits, passed.len() as u64);
+            for &at in &passed {
+                batch[at].answer(Ok(()));
+            }
+        }
+        answer_later(batch, later);
+        // After the answers: the batch is durable, and a checkpoint that
+        // fails does not change them (design 0021 G6).
+        self.checkpoint_if_due();
+    }
+
+    /// Checks each commit of `batch` for conflicts, in order, and makes the
+    /// writes of those that pass on a copy of the latest tree, taken only
+    /// once one passes.
+    ///
+    /// First committer wins (ADR 0006): a commit fails if a commit since its
+    /// transaction began wrote one of its keys. Only writes are compared,
+    /// so reads never conflict (snapshot isolation; write skew is allowed).
+    /// Only this thread records keys, so none can be recorded between this
+    /// check and the batch's record in [`Committer::publish`], though the
+    /// lock is let go. The keys of the commits ahead in the batch are not
+    /// recorded until the batch is synced, so they are compared here too.
+    /// Every transaction in the batch began before the batch shows, so
+    /// such a key was written after it began: a conflict, whatever its
+    /// number would be.
+    fn judge(&self, batch: &[Waiting]) -> (Vec<Verdict>, Option<Tree>) {
+        let mut next: Option<Tree> = None;
+        let mut written: HashSet<&[u8]> = HashSet::new();
+        let mut verdicts = Vec::with_capacity(batch.len());
+        for waiting in batch {
+            let keys = || waiting.writes.keys().map(Vec::as_slice);
+            let skip = self.shared.planted(PlantedBug::SkipConflictCheck);
+            let in_batch = match skip || self.shared.planted(PlantedBug::SkipInBatchConflict) {
+                true => None,
+                false => keys().find(|key| written.contains(key)),
+            };
+            let recorded = || {
+                if skip {
+                    return None;
+                }
+                self.shared
+                    .committed()
+                    .recent
+                    .conflict(waiting.begun_after, keys())
+                    .map(<[u8]>::to_vec)
+            };
+            let verdict = if let Some(key) = in_batch {
+                Verdict::LostInBatch(Error::Conflict { key: key.to_vec() })
+            } else if let Some(key) = recorded() {
+                Verdict::Lost(Error::Conflict { key })
+            } else {
+                apply(
+                    next.get_or_insert_with(|| Tree::clone(&self.tree)),
+                    &waiting.writes,
+                );
+                written.extend(keys());
+                Verdict::Passed
+            };
+            verdicts.push(verdict);
+        }
+        (verdicts, next)
+    }
+
+    /// Writes the pages `next` changed and its meta fields to the WAL, and
+    /// syncs, if it changed anything. No lock is held meanwhile:
+    /// transactions begin and end on the tree before this batch.
+    fn write(&mut self, next: &mut Tree) -> Result<()> {
+        if !next.has_dirty() && next.meta() == self.tree.meta() {
+            return Ok(());
+        }
+        let started = Instant::now();
+        let appended = append(&mut self.wal, next);
+        bump(
+            &self.shared.counters.wal_write_nanos,
+            u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+        );
+        appended.map_err(|e| {
+            // Appending only fails writing or syncing, so whatever it is,
+            // the outcome is unknown. The tree is not swapped and the WAL
+            // tail stays where it was, but neither is used again: the
+            // engine stops.
+            let e = Error::OutcomeUnknown(Arc::new(e));
+            self.shared.stop(&e);
+            e
+        })?;
+        bump(&self.shared.counters.wal_syncs, 1);
+        Ok(())
+    }
+
+    /// Makes `next`, now durable, the tree transactions begin on, and
+    /// records the keys of each of `commits`, in order, for later
+    /// conflicts. All under one lock: a transaction sees the whole batch or
+    /// none of it.
+    fn publish(&mut self, next: Tree, commits: Vec<Writes>) {
+        let next = Arc::new(next);
+        if self.shared.planted(PlantedBug::SplitPublish) {
+            {
+                let mut committed = self.shared.committed();
+                for writes in commits {
+                    committed.recent.record(writes.into_keys());
+                }
+            }
+            // Wide enough for a transaction to begin in it.
+            std::thread::sleep(std::time::Duration::from_micros(50));
+            self.shared.committed().tree = Arc::clone(&next);
+            self.tree = next;
+            return;
+        }
+        {
+            let mut committed = self.shared.committed();
+            // The keys go down before the new tree goes in: were anything
+            // in between to panic, a transaction could see the tree with no
+            // record of who wrote it, and overwrite it without a conflict.
+            // This way it can at worst conflict with a commit that never
+            // showed. Even writes that changed nothing in the tree count: a
+            // write is a write, and a transaction that began before this
+            // one and writes the same key must fail all the same.
+            for writes in commits {
+                committed.recent.record(writes.into_keys());
+            }
+            committed.tree = Arc::clone(&next);
+        }
+        self.tree = next;
+    }
+
+    /// Checkpoints if the WAL is longer than [`CHECKPOINT_AFTER`]. If that
+    /// fails, the engine stops, but the batch before it is in the WAL and
+    /// synced: it stays, and was answered `Ok`. The next request reports
+    /// the stop.
+    fn checkpoint_if_due(&mut self) {
+        if self.wal.len() > CHECKPOINT_AFTER {
+            if let Err(e) = checkpoint::run(&self.file, &mut self.wal, &self.tree) {
+                self.shared.stop(&e);
+            }
+        }
+    }
+
+    /// See [`Db::checkpoint`].
+    fn checkpoint(&mut self) -> Result<()> {
+        // Checked here, so nothing is written after a failure.
+        self.shared.check_running()?;
+        checkpoint::run(&self.file, &mut self.wal, &self.tree).inspect_err(|e| self.shared.stop(e))
+    }
+}
+
+impl<File: FsFile> Handler for Committer<File> {
+    type Commit = Waiting;
+    type Checkpoint = Answer;
+
+    fn commit(&mut self, mut batch: Vec<Waiting>) {
+        if let Err(e) = self.guarded(|c| c.commit_batch(&mut batch), Error::OutcomeUnknown) {
+            // It panicked, a bug: whoever it did not answer may be in the
+            // WAL.
+            let left = batch.iter().filter(|w| w.answer.is_some()).count();
+            bump(&self.shared.counters.in_doubt, left as u64);
+            for waiting in &mut batch {
+                waiting.answer(Err(e.clone()));
+            }
+        }
+    }
+
+    fn checkpoint(&mut self, answer: Answer) {
+        let result = self.guarded(Self::checkpoint, Error::Io).and_then(|r| r);
+        answer.send(result);
+    }
+}
+
+/// Makes a transaction's `writes` in `tree`.
+fn apply(tree: &mut Tree, writes: &Writes) {
+    // Take out every key the transaction writes before putting any back,
+    // so space freed by a delete or a shrinking value is there for a put
+    // that sorts before it.
+    for key in writes.keys() {
+        tree.delete(key);
+    }
+    for (key, value) in writes {
+        if let Some(value) = value {
+            tree.put(key, value);
+        }
+    }
+}
+
+/// Answers the commits of `batch` that lost to a commit ahead in it.
+fn answer_later(batch: &mut [Waiting], later: Vec<(usize, Error)>) {
+    for (at, e) in later {
+        batch[at].answer(Err(e));
+    }
+}
+
+/// Adds `n` to `counter`, one of [`Counters`].
+fn bump(counter: &AtomicU64, n: u64) {
+    counter.fetch_add(n, Ordering::Relaxed);
+}
+
+/// The bucket of [`Stats::batch_sizes`] a batch of `len` commits counts in.
+fn batch_size_bucket(len: usize) -> usize {
+    (len.max(1).ilog2() as usize).min(BATCH_SIZE_BUCKETS - 1)
+}
+
+/// The message a panic was raised with, if it was text.
+fn panic_message(payload: &(dyn Any + Send)) -> &str {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        message
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message
+    } else {
+        "(no message)"
+    }
+}
+
+/// Something that holds a database for a transaction: a borrow (`&Db`),
+/// for a [`Txn`], or an `Arc<Db>`, for an [`OwnedTxn`] (issue #66, design
+/// 0030 Q2). The engine implements it for those two.
+pub trait DbHandle: Clone {
+    /// The file system of the database.
+    type Fs: Fs;
+
+    /// The database held.
+    fn db(&self) -> &Db<Self::Fs>;
+}
+
+impl<F: Fs> DbHandle for &Db<F> {
+    type Fs = F;
+
+    fn db(&self) -> &Db<F> {
+        self
+    }
+}
+
+impl<F: Fs> DbHandle for Arc<Db<F>> {
+    type Fs = F;
+
+    fn db(&self) -> &Db<F> {
+        self
+    }
+}
+
+/// A transaction that borrows its database: from [`Db::begin`].
+pub type Txn<'db, F = StdFs> = TxnOn<&'db Db<F>>;
+
+/// A transaction that holds its database, so it is `'static`: it can be
+/// kept anywhere, and the database is not dropped while it lives. From
+/// [`Db::begin_owned`] (issue #66, design 0030 Q2).
+pub type OwnedTxn<F = StdFs> = TxnOn<Arc<Db<F>>>;
+
+/// A transaction, on a database held by `H`: see [`Txn`] and [`OwnedTxn`].
+/// It reads the snapshot taken when it began, with its own writes on top.
+/// Its writes stay private until [`TxnOn::commit`]; dropping it without
+/// committing throws them away.
 ///
 /// Transactions are isolated by snapshot (ADR 0006): of two that write the
 /// same key, the later to commit fails with [`Error::Conflict`]. Reads are
@@ -300,8 +977,8 @@ impl<F: Fs> Db<F> {
 /// read keys the other writes, and write different keys, both commit,
 /// even if a rule both checked no longer holds afterwards. Write a key
 /// both depend on to make them conflict.
-pub struct Txn<'db, F: Fs = StdFs> {
-    db: &'db Db<F>,
+pub struct TxnOn<H: DbHandle> {
+    db: H,
     /// The committed tree when the transaction began. The whole database
     /// is in memory and a commit swaps in a changed copy, so this tree
     /// never changes, checkpoints included: they write the data file, not
@@ -313,23 +990,59 @@ pub struct Txn<'db, F: Fs = StdFs> {
     begun_after: u64,
     /// The last write to each key: `Some(value)` for a put, `None` for a
     /// delete.
-    writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    writes: Writes,
+    /// Whether its commit was sent: the commit then ends it, once
+    /// answered ([`Waiting`]).
+    sent: bool,
 }
 
-impl<F: Fs> Txn<'_, F> {
+impl<H: DbHandle> std::fmt::Debug for TxnOn<H> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Txn")
+            .field("begun_after", &self.begun_after)
+            .field("writes", &self.writes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<H: DbHandle> TxnOn<H> {
+    /// Starts a transaction on the database `db` holds: see [`Db::begin`].
+    pub fn begin(db: H) -> Self {
+        let mut committed = db.db().shared.committed();
+        let snapshot = Arc::clone(&committed.tree);
+        let begun_after = committed.recent.begin();
+        drop(committed);
+        TxnOn {
+            db,
+            snapshot,
+            begun_after,
+            writes: BTreeMap::new(),
+            sent: false,
+        }
+    }
+
+    /// The database it runs on.
+    pub fn handle(&self) -> &H {
+        &self.db
+    }
+
     /// The value under `key` in the transaction's snapshot, or its own
     /// write to it.
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.db.check_running()?;
+        self.db.db().check_running()?;
         check_key(key)?;
         if let Some(write) = self.writes.get(key) {
             return Ok(write.clone());
         }
+        let latest;
+        let tree = if self.db.db().shared.planted(PlantedBug::ReadLatest) {
+            latest = Arc::clone(&self.db.db().shared.committed().tree);
+            &latest
+        } else {
+            &self.snapshot
+        };
         // No lock: the snapshot is the transaction's own.
-        Ok(self
-            .snapshot
-            .find(key)
-            .map(|value| self.snapshot.value(value).into_owned()))
+        Ok(tree.find(key).map(|value| tree.value(value).into_owned()))
     }
 
     /// The entries whose keys are in `range`, in key order, including this
@@ -344,8 +1057,14 @@ impl<F: Fs> Txn<'_, F> {
     /// began, or while the scan runs, do not change what it yields. If the
     /// engine stopped, its only item is [`Error::Stopped`].
     pub fn scan<K: AsRef<[u8]>>(&self, range: impl RangeBounds<K>) -> Scan<'_> {
-        let tree = Arc::clone(&self.snapshot);
-        if let Err(e) = self.db.check_running() {
+        let shared = &self.db.db().shared;
+        let tree =
+            if shared.planted(PlantedBug::ReadLatest) || shared.planted(PlantedBug::ScanLatest) {
+                Arc::clone(&shared.committed().tree)
+            } else {
+                Arc::clone(&self.snapshot)
+            };
+        if let Err(e) = self.db.db().check_running() {
             return Scan::stopped(tree, e);
         }
         let (start, end) = empty_if_backwards(
@@ -368,7 +1087,7 @@ impl<F: Fs> Txn<'_, F> {
     /// longer than [`crate::MAX_ENTRY_LEN`] minus the key goes to overflow
     /// pages; values can be up to [`MAX_VALUE_LEN`] bytes.
     pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.db.check_running()?;
+        self.db.db().check_running()?;
         check_key(key)?;
         check_value_len(value.len())?;
         self.writes.insert(key.to_vec(), Some(value.to_vec()));
@@ -378,7 +1097,7 @@ impl<F: Fs> Txn<'_, F> {
     /// Removes `key` and its value when the transaction commits. Deleting a
     /// key that does not exist is not an error.
     pub fn delete(&mut self, key: &[u8]) -> Result<()> {
-        self.db.check_running()?;
+        self.db.db().check_running()?;
         check_key(key)?;
         self.writes.insert(key.to_vec(), None);
         Ok(())
@@ -404,78 +1123,56 @@ impl<F: Fs> Txn<'_, F> {
     /// writes nothing (issue #26: the first to commit wins). The engine
     /// goes on; begin a new transaction, which sees the winner's write, and
     /// try again.
-    pub fn commit(mut self) -> Result<()> {
+    ///
+    /// The commit runs on the commit thread, after the commits that came
+    /// before it (design 0018). Were that thread to panic, a bug, this
+    /// commit gets [`Error::OutcomeUnknown`] and the engine stops, as if
+    /// the disk had failed.
+    pub fn commit(self) -> Result<()> {
+        self.submit().wait()
+    }
+
+    /// Sends the commit to the commit thread and returns at once, with the
+    /// ticket its answer comes to: [`CommitTicket::wait`] for it, or
+    /// `.await` it. The answer is the one [`TxnOn::commit`] returns.
+    ///
+    /// The commit is queued once this returns. Dropping the ticket does
+    /// not take it back; the transaction ends when its commit is answered.
+    /// An async server sends a commit so, so that its worker thread does
+    /// not wait for the sync (issue #66, design 0030 Q3).
+    pub fn submit(mut self) -> CommitTicket {
+        // Answers a commit with no writes, and saves a trip to the commit
+        // thread once the engine stopped. The commit thread checks again,
+        // and that check is the one that keeps writes from following a
+        // failure.
+        let db = self.db.db();
+        if let Err(e) = db.check_running() {
+            return CommitTicket::ready(Err(e));
+        }
         if self.writes.is_empty() {
-            return self.db.check_running();
+            return CommitTicket::ready(Ok(()));
         }
-        let mut committed = self.db.committed();
-        // Checked holding the lock, so a commit that failed while this one
-        // waited for it is seen, and nothing is written after a failure.
-        self.db.check_running()?;
-        // First committer wins (ADR 0006): if a commit since this
-        // transaction began wrote one of its keys, it writes nothing. Only
-        // writes are compared, so reads never conflict (snapshot isolation;
-        // write skew is allowed).
-        let keys = self.writes.keys().map(Vec::as_slice);
-        if let Some(key) = committed.recent.conflict(self.begun_after, keys) {
-            return Err(Error::Conflict { key: key.to_vec() });
-        }
-        let mut next = Tree::clone(&committed.tree);
-        // Take out every key this transaction writes before putting any
-        // back, so space freed by a delete or a shrinking value is there for
-        // a put that sorts before it.
-        for key in self.writes.keys() {
-            next.delete(key);
-        }
-        for (key, value) in &self.writes {
-            if let Some(value) = value {
-                next.put(key, value);
-            }
-        }
-        // Taken even for a commit that writes nothing, to see whether the
-        // WAL is due a checkpoint.
-        let mut wal = self.db.wal();
-        if next.has_dirty() || next.meta() != committed.tree.meta() {
-            if let Err(e) = append(&mut wal, &mut next) {
-                // Appending only fails writing or syncing, so whatever it
-                // is, the outcome is unknown. The tree is not swapped and
-                // the WAL tail stays where it was, but neither is used
-                // again: the engine stops.
-                let e = Error::OutcomeUnknown(Arc::new(e));
-                self.db.stop(&e);
-                return Err(e);
-            }
-        }
-        // The keys go down before the new tree goes in: were anything in
-        // between to panic, a transaction could see the tree with no record
-        // of who wrote it, and overwrite it without a conflict. This way it
-        // can at worst conflict with a commit that never showed. Even
-        // writes that changed nothing in the tree count: a write is a
-        // write, and a transaction that began before this one and writes
-        // the same key must fail all the same.
-        committed
-            .recent
-            .record(std::mem::take(&mut self.writes).into_keys());
-        committed.tree = Arc::new(next);
-        if wal.len() > CHECKPOINT_AFTER {
-            if let Err(e) = checkpoint::run(&self.db.file, &mut wal, &committed.tree) {
-                // The commit is in the WAL and synced: it stays, whatever
-                // the checkpoint did. The next request reports the stop.
-                self.db.stop(&e);
-            }
-        }
-        Ok(())
+        let writes = std::mem::take(&mut self.writes);
+        let begun_after = self.begun_after;
+        let shared = Arc::clone(&db.shared);
+        let ticket =
+            db.send(|answer| Request::Commit(Waiting::new(writes, begun_after, answer, shared)));
+        self.sent = true;
+        ticket
     }
 
     /// Throws away the writes.
     pub fn rollback(self) {}
 }
 
-impl<F: Fs> Drop for Txn<'_, F> {
-    /// Ends the transaction, committed or not, so the commits it began
-    /// after no longer need keeping for conflicts with it.
+impl<H: DbHandle> Drop for TxnOn<H> {
+    /// Ends the transaction, rolled back or committed with nothing to
+    /// write, so the commits it began after no longer need keeping for
+    /// conflicts with it. A commit sent ends it once answered instead.
     fn drop(&mut self) {
-        self.db.committed().recent.end(self.begun_after);
+        if !self.sent {
+            self.db.db().shared.committed().recent.end(self.begun_after);
+        }
     }
 }
 
@@ -592,7 +1289,11 @@ impl Iterator for Scan<'_> {
     }
 }
 
-fn check_value_len(len: usize) -> Result<()> {
+/// Checks that a value of `len` bytes fits: at most [`MAX_VALUE_LEN`],
+/// or [`Error::ValueTooLarge`]. [`Txn::put`] checks this itself; a caller
+/// that wants to refuse a value before writing anything (the SQL layer,
+/// which checks a whole statement first) calls it to apply the same rule.
+pub fn check_value_len(len: usize) -> Result<()> {
     if len > MAX_VALUE_LEN {
         return Err(Error::ValueTooLarge {
             len,
@@ -602,7 +1303,11 @@ fn check_value_len(len: usize) -> Result<()> {
     Ok(())
 }
 
-fn check_key(key: &[u8]) -> Result<()> {
+/// Checks that `key` fits: at most [`MAX_KEY_LEN`] bytes, or
+/// [`Error::KeyTooLarge`]. [`Txn::get`], [`Txn::put`] and [`Txn::delete`]
+/// check this themselves; it is public so that a caller can apply the
+/// same rule before writing anything.
+pub fn check_key(key: &[u8]) -> Result<()> {
     if key.len() > MAX_KEY_LEN {
         return Err(Error::KeyTooLarge {
             len: key.len(),
@@ -756,7 +1461,9 @@ fn pages_len(pages: u64) -> u128 {
     u128::from(pages) * PAGE_SIZE as u128
 }
 
-#[cfg(test)]
+// Under `--cfg loom` the engine's locks are loom's, which panic outside a
+// loom model: only the models in `commit_queue` run then.
+#[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
     use crate::meta::encode_for_page_size;

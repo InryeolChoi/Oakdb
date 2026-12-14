@@ -526,12 +526,14 @@ fn a_null_primary_key_is_an_error() {
     let db = with_users();
     assert!(matches!(
         fail(&db, "INSERT INTO users VALUES (NULL, 'a', NULL)"),
-        SqlError::TypeMismatch { column, found: None, .. } if column == "id"
+        // Issue #34 (design 0027 E3): NullKey, was TypeMismatch { found: None }.
+        SqlError::NullKey { column } if column == "id"
     ));
     // Leaving the primary key out of the column list makes it NULL.
     assert!(matches!(
         fail(&db, "INSERT INTO users (name) VALUES ('a')"),
-        SqlError::TypeMismatch { column, found: None, .. } if column == "id"
+        // Issue #34 (design 0027 E3): NullKey, was TypeMismatch { found: None }.
+        SqlError::NullKey { column } if column == "id"
     ));
 }
 
@@ -550,9 +552,9 @@ fn a_primary_key_too_long_for_the_engine_is_an_engine_error() {
 fn statements_oakdb_does_not_support_name_what_they_found() {
     let db = with_users();
     for (sql, named) in [
-        ("UPDATE users SET name = 'x'", "UPDATE"),
-        ("DELETE FROM users WHERE id = 1", "DELETE"),
-        ("BEGIN", "BEGIN"),
+        ("TRUNCATE users", "TRUNCATE"),
+        ("REPLACE INTO users VALUES (1, NULL, NULL)", "REPLACE"),
+        ("VACUUM", "VACUUM"),
         ("DROP TABLE users", "DROP"),
         ("CREATE INDEX i ON users (name)", "INDEX"),
     ] {
@@ -565,12 +567,11 @@ fn statements_oakdb_does_not_support_name_what_they_found() {
 fn clauses_oakdb_does_not_support_name_what_they_found() {
     let db = with_users();
     for (sql, named) in [
-        ("SELECT * FROM users WHERE id > 1", ">"),
-        ("SELECT * FROM users WHERE id <= 1", "<="),
-        ("SELECT * FROM users", "WHERE"),
+        // #32 made `>`, `<=`, AND, a WHERE on another column and a
+        // SELECT without WHERE work; these are still out of scope.
+        ("SELECT * FROM users WHERE name LIKE 'k%'", "LIKE"),
+        ("SELECT * FROM users WHERE id < 2 < 3", "<"),
         ("SELECT * FROM users ORDER BY id", "ORDER"),
-        ("SELECT * FROM users WHERE id = 1 AND name = 'a'", "AND"),
-        ("SELECT * FROM users WHERE name = 'kim'", "name"),
         ("CREATE TABLE t (id REAL PRIMARY KEY)", "REAL"),
         (
             "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL)",
@@ -609,8 +610,8 @@ fn broken_statements_are_syntax_errors_that_say_where() {
         ("INSERT INTO users VALUES (1, 'a, NULL)", 29),
         // A keyword where a name belongs.
         ("CREATE TABLE select (id INTEGER PRIMARY KEY)", 13),
-        // An integer that does not fit in 64 bits.
-        ("SELECT * FROM users WHERE id = 9223372036854775808", 31),
+        // An integer that does not fit in 64 bits is no longer here: since
+        // issue #34 (design 0027 E4) it is Arithmetic, in tests/errors.rs.
         // Nothing at all.
         ("", 0),
     ] {
@@ -625,8 +626,8 @@ fn broken_statements_are_syntax_errors_that_say_where() {
 fn errors_read_as_sentences() {
     let db = with_users();
     assert_eq!(
-        fail(&db, "SELECT * FROM users WHERE id > 1").to_string(),
-        "unsupported: operator `>` in WHERE; only `<primary key> = <value>` is supported"
+        fail(&db, "SELECT * FROM users WHERE name LIKE 'k%'").to_string(),
+        "unsupported: operator `LIKE`; only comparisons, IS [NOT] NULL, BETWEEN and IN are supported"
     );
     assert_eq!(
         fail(&db, "SELECT * FROM nope WHERE id = 1").to_string(),

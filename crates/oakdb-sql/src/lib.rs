@@ -1,11 +1,15 @@
-//! The SQL layer of Oakdb (issue #31, design 0017).
+//! The SQL layer of Oakdb (issue #31, design 0017; WHERE: issue #32,
+//! design 0019; UPDATE and DELETE: issue #33, design 0022; BEGIN, COMMIT
+//! and ROLLBACK: issue #35, design 0023).
 //!
 //! It turns a SQL string into calls on the key-value engine: the lexer cuts
 //! the string into tokens, the parser turns the tokens into a statement,
-//! and the executor runs the statement as one engine transaction. The
-//! engine knows nothing about SQL; everything about tables, columns and
-//! rows lives here, stored in the engine as keys and values that sort in
-//! the right order (design 0017, sections 1 and 2).
+//! the planner turns a WHERE clause into a range of primary keys and a
+//! condition, and the executor runs the statement in an engine
+//! transaction: one of its own, or the one a [`Session`] keeps open from
+//! BEGIN to COMMIT. The engine knows nothing about SQL; everything about
+//! tables, columns and rows lives here, stored in the engine as keys and
+//! values that sort in the right order (design 0017, sections 1 and 2).
 //!
 //! ```
 //! use oakdb::{fs::sim::SimFs, Db};
@@ -28,15 +32,19 @@ mod catalog;
 mod encoding;
 mod error;
 mod executor;
+mod expr;
 mod lexer;
 mod parser;
+mod planner;
+mod session;
 
 use std::fmt;
 
 use oakdb::fs::Fs;
 use oakdb::Db;
 
-pub use error::SqlError;
+pub use error::{every_kind, SqlError, TransactionError};
+pub use session::{OwnedSession, Pending, Session, SessionOn};
 
 /// Runs one SQL statement on `db` and returns what it produced.
 ///
@@ -45,9 +53,45 @@ pub use error::SqlError;
 /// of it fails, so a three-row INSERT whose third row is rejected inserts
 /// nothing. An optional trailing semicolon is allowed; a second statement
 /// is not.
+///
+/// BEGIN, COMMIT and ROLLBACK fail with
+/// [`TransactionError::NeedsSession`]: a transaction this call opened
+/// would end with it. Use a [`Session`] to keep one open.
 pub fn execute<F: Fs>(db: &Db<F>, sql: &str) -> Result<Output, SqlError> {
-    let statement = parser::parse(sql)?;
-    executor::run(db, statement)
+    match parser::parse_command(sql)? {
+        parser::Command::Run(statement) => executor::run(db, statement),
+        _ => Err(SqlError::Transaction(TransactionError::NeedsSession)),
+    }
+}
+
+/// BEGIN, COMMIT or ROLLBACK: the statements that start or end a
+/// session's transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransactionCommand {
+    /// `BEGIN [TRANSACTION]`.
+    Begin,
+    /// `COMMIT [TRANSACTION]`.
+    Commit,
+    /// `ROLLBACK [TRANSACTION]`.
+    Rollback,
+}
+
+/// Which of BEGIN, COMMIT and ROLLBACK `sql` is, as a [`Session`] would
+/// read it, or `None` for any other statement and for SQL that does not
+/// parse. A client uses it to follow whether its connection is in a
+/// transaction without asking the server (issue #37, design 0025 Q3):
+/// BEGIN answered `DONE` opens one, COMMIT or ROLLBACK ends it whatever
+/// the answer, and nothing else changes it.
+///
+/// ```
+/// use oakdb_sql::{transaction_command, TransactionCommand};
+///
+/// assert_eq!(transaction_command("begin;"), Some(TransactionCommand::Begin));
+/// assert_eq!(transaction_command("COMMIT later"), None);
+/// assert_eq!(transaction_command("SELECT * FROM t"), None);
+/// ```
+pub fn transaction_command(sql: &str) -> Option<TransactionCommand> {
+    parser::transaction_command(sql)
 }
 
 /// What a statement produced.
@@ -61,7 +105,9 @@ pub enum Output {
         /// The rows found.
         rows: Vec<Vec<Value>>,
     },
-    /// How many rows an INSERT added.
+    /// How many rows an INSERT added, or an UPDATE or DELETE matched:
+    /// every matched row counts, even one an UPDATE leaves as it was
+    /// (design 0022, U9).
     Affected(u64),
     /// The statement produced nothing to show (CREATE TABLE).
     Done,

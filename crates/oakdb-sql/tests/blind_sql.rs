@@ -251,17 +251,19 @@ fn null_is_allowed_in_non_key_columns() {
 }
 
 #[test]
-fn null_primary_key_is_a_type_mismatch_explicit_or_omitted() {
+fn null_primary_key_is_a_null_key_explicit_or_omitted() {
     let (_fs, db) = fresh();
     users(&db);
     let e = err(&db, "INSERT INTO users VALUES (NULL, 'a', NULL)");
     assert!(
-        matches!(&e, SqlError::TypeMismatch { column, found: None, .. } if column == "id"),
+        // Issue #34 (design 0027 E3): NullKey, was TypeMismatch { found: None }.
+        matches!(&e, SqlError::NullKey { column } if column == "id"),
         "{e:?}"
     );
     let e = err(&db, "INSERT INTO users (name) VALUES ('a')");
     assert!(
-        matches!(&e, SqlError::TypeMismatch { column, found: None, .. } if column == "id"),
+        // Issue #34 (design 0027 E3): NullKey, was TypeMismatch { found: None }.
+        matches!(&e, SqlError::NullKey { column } if column == "id"),
         "{e:?}"
     );
 }
@@ -357,13 +359,15 @@ fn integer_keys_including_negative_and_extremes_round_trip() {
 }
 
 #[test]
-fn integer_out_of_i64_range_is_a_syntax_error() {
+// Issue #34 (design 0027 E4): a literal out of range is Arithmetic, was
+// Syntax.
+fn integer_out_of_i64_range_is_a_value_out_of_range() {
     let (_fs, db) = fresh();
     ok(&db, "CREATE TABLE n (k INTEGER PRIMARY KEY)");
     let e = err(&db, "INSERT INTO n VALUES (9223372036854775808)");
-    assert!(is_syntax(&e), "{e:?}");
+    assert!(matches!(e, SqlError::Arithmetic(_)), "{e:?}");
     let e = err(&db, "INSERT INTO n VALUES (-9223372036854775809)");
-    assert!(is_syntax(&e), "{e:?}");
+    assert!(matches!(e, SqlError::Arithmetic(_)), "{e:?}");
 }
 
 #[test]
@@ -474,16 +478,16 @@ fn unsupported_statements_say_unsupported() {
     users(&db);
     ok(&db, "INSERT INTO users VALUES (1, 'a', NULL)");
     for sql in [
-        "UPDATE users SET name = 'b' WHERE id = 1",
-        "DELETE FROM users WHERE id = 1",
-        "BEGIN",
-        "COMMIT",
-        "ROLLBACK",
+        "TRUNCATE users",
+        "REPLACE INTO users VALUES (1, NULL, NULL)",
+        "VACUUM",
+        "START TRANSACTION",
+        "SAVEPOINT a",
         "SELECT * FROM users JOIN users WHERE id = 1",
-        "SELECT * FROM users WHERE name = 'a'",
-        "SELECT * FROM users WHERE id > 1",
-        "SELECT * FROM users WHERE id < 1",
-        "SELECT * FROM users",
+        // #32 made a WHERE on another column, `>`, `<` and a SELECT
+        // without WHERE work; these are still out of scope.
+        "SELECT * FROM users WHERE name LIKE 'a'",
+        "SELECT * FROM users WHERE id < 2 < 3",
         "SELECT * FROM users WHERE id = 1 ORDER BY id",
         "SELECT * FROM users WHERE id = 1; SELECT * FROM users WHERE id = 1",
         "CREATE INDEX i ON users (name)",

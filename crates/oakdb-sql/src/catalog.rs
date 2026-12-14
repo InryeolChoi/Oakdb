@@ -6,8 +6,7 @@
 //! transaction, rather than cached: a cache would need rules for when it
 //! goes stale once statements can share a transaction (#35).
 
-use oakdb::fs::Fs;
-use oakdb::Txn;
+use oakdb::{DbHandle, TxnOn};
 
 use crate::encoding::{column_type_of, tag_of, Reader, CATALOG_PREFIX};
 use crate::{ColumnType, SqlError};
@@ -37,6 +36,48 @@ impl Table {
     /// Where column `name` is, if the table has it.
     pub(crate) fn column(&self, name: &str) -> Option<usize> {
         self.columns.iter().position(|column| column.name == name)
+    }
+
+    /// Where each column `names` lists is, in the same order: an INSERT's
+    /// column list or the columns an UPDATE sets. A name the table does not
+    /// have, or one named twice, is an error.
+    pub(crate) fn resolve_columns<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<usize>, SqlError> {
+        let mut columns: Vec<usize> = Vec::new();
+        for name in names {
+            let column = self.column(name).ok_or_else(|| self.no_such_column(name))?;
+            if columns.contains(&column) {
+                return Err(SqlError::DuplicateColumn(name.to_owned()));
+            }
+            columns.push(column);
+        }
+        Ok(columns)
+    }
+
+    /// Whether a value of type `found` (`None` for NULL) fits column
+    /// `column`: of its type, or NULL anywhere but the primary key. If not,
+    /// the error says so: a NULL key is [`SqlError::NullKey`], a constraint,
+    /// and a value of another type is [`SqlError::TypeMismatch`] (design
+    /// 0027 E3).
+    pub(crate) fn check_fits(
+        &self,
+        column: usize,
+        found: Option<ColumnType>,
+    ) -> Result<(), SqlError> {
+        let expected = self.columns[column].column_type;
+        match found {
+            None if column == self.primary_key => Err(SqlError::NullKey {
+                column: self.columns[column].name.clone(),
+            }),
+            Some(found) if found != expected => Err(SqlError::TypeMismatch {
+                column: self.columns[column].name.clone(),
+                expected,
+                found: Some(found),
+            }),
+            _ => Ok(()),
+        }
     }
 
     /// The error for a column the table does not have.
@@ -111,7 +152,7 @@ pub(crate) fn decode(name: &str, bytes: &[u8]) -> Result<Table, SqlError> {
 }
 
 /// Table `name`, if it exists.
-pub(crate) fn find<F: Fs>(txn: &Txn<'_, F>, name: &str) -> Result<Option<Table>, SqlError> {
+pub(crate) fn find<H: DbHandle>(txn: &TxnOn<H>, name: &str) -> Result<Option<Table>, SqlError> {
     match txn.get(&table_key(name))? {
         None => Ok(None),
         Some(bytes) => decode(name, &bytes).map(Some),
@@ -119,12 +160,12 @@ pub(crate) fn find<F: Fs>(txn: &Txn<'_, F>, name: &str) -> Result<Option<Table>,
 }
 
 /// Table `name`, or [`SqlError::NoSuchTable`].
-pub(crate) fn get<F: Fs>(txn: &Txn<'_, F>, name: &str) -> Result<Table, SqlError> {
+pub(crate) fn get<H: DbHandle>(txn: &TxnOn<H>, name: &str) -> Result<Table, SqlError> {
     find(txn, name)?.ok_or_else(|| SqlError::NoSuchTable(name.to_owned()))
 }
 
 /// Stores a new table's description.
-pub(crate) fn put<F: Fs>(txn: &mut Txn<'_, F>, table: &Table) -> Result<(), SqlError> {
+pub(crate) fn put<H: DbHandle>(txn: &mut TxnOn<H>, table: &Table) -> Result<(), SqlError> {
     txn.put(&table_key(&table.name), &encode(table))?;
     Ok(())
 }
@@ -133,7 +174,7 @@ pub(crate) fn put<F: Fs>(txn: &mut Txn<'_, F>, table: &Table) -> Result<(), SqlE
 /// CREATE TABLE that fails throws the counter's move away along with the
 /// table, so its id goes to the next table; no row was ever stored under
 /// it.
-pub(crate) fn next_table_id<F: Fs>(txn: &mut Txn<'_, F>) -> Result<u32, SqlError> {
+pub(crate) fn next_table_id<H: DbHandle>(txn: &mut TxnOn<H>) -> Result<u32, SqlError> {
     let id = match txn.get(&NEXT_TABLE_ID_KEY)? {
         None => 1,
         Some(bytes) => u32::from_be_bytes(

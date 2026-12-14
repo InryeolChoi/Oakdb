@@ -6,15 +6,25 @@
 
 mod checkpoint;
 mod checksum;
+mod commit_queue;
 mod conflict;
 mod db;
 mod error;
 pub mod fs;
 mod meta;
 mod page;
+mod planted;
+mod sync;
+mod ticket;
 mod tree;
 mod wal;
 
-pub use db::{Db, Scan, Txn, CHECKPOINT_AFTER, DATA_FILE};
+pub use db::{
+    check_key, check_value_len, Db, DbHandle, OwnedTxn, Scan, Stats, Txn, TxnOn,
+    BATCH_SIZE_BUCKETS, CHECKPOINT_AFTER, COMMIT_THREAD, DATA_FILE, MAX_BATCH,
+};
 pub use error::{Error, Result, MAX_ENTRY_LEN, MAX_KEY_LEN, MAX_VALUE_LEN};
+#[cfg(feature = "planted-bugs")]
+pub use planted::PlantedBug;
+pub use ticket::CommitTicket;
 pub use wal::WAL_FILE;

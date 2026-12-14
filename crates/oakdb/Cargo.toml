@@ -3,6 +3,7 @@ name = "oakdb"
 version = "0.1.0"
 description = "Oakdb storage engine: a B+Tree key-value engine with a simple relational layer"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
@@ -10,7 +11,23 @@ repository.workspace = true
 crc32c = "0.6.9"
 libc = "0.2"
 
+# The commit queue is checked under loom (issue #29, design 0024): built
+# only with `RUSTFLAGS="--cfg loom"`, so a normal build never fetches it.
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
+[features]
+# Bugs a test can choose to plant when it opens a database, to see the
+# history checker find them (design 0024 V6). Off by default; even when on,
+# a database has none unless it is opened with one.
+planted-bugs = []
+# Knobs a benchmark turns that no user needs (issue #30, design 0026 Q5):
+# `Db::open_with_max_batch`, to turn group commit off. Off by default; even
+# when on, a database opened the usual way has batches of `MAX_BATCH`.
+bench-knobs = []
+
 [dev-dependencies]
+oakdb-history = { path = "../oakdb-history" }
 tempfile = "3"
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1"
@@ -18,3 +35,21 @@ proptest = "1"
 [[bench]]
 name = "single_page"
 harness = false
+
+[[test]]
+name = "planted_bugs"
+required-features = ["planted-bugs"]
+
+# Group commit turned off for the benchmark (issue #30). Listed so that a
+# build without the feature shows these as skipped, not left out unseen
+# (PR #83 review S2).
+[[test]]
+name = "bench_knobs"
+required-features = ["bench-knobs"]
+
+[[test]]
+name = "blind_bench_knobs"
+required-features = ["bench-knobs"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
