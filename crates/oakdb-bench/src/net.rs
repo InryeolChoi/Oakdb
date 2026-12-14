@@ -18,6 +18,7 @@
 //! the workloads, the window and the counting are the same.
 
 use std::fmt::Write as _;
+use std::io;
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1192,18 +1193,27 @@ async fn async_connect_retrying_within(
     addr: SocketAddr,
     timeout: Duration,
 ) -> (Result<AsyncClient, ClientError>, u64) {
-    let _ = timeout;
-    let mut retries = 0;
-    let mut connected = AsyncClient::connect(addr).await;
-    while connected.is_err() && retries < CONNECT_TRIES {
-        if let Err(ClientError::Server { .. }) = connected {
-            break;
+    // One deadline for connecting and the whole handshake, as
+    // `Client::connect_timeout` (issue #97).
+    let connect = || async {
+        match tokio::time::timeout(timeout, AsyncClient::connect(addr)).await {
+            Ok(connected) => connected,
+            Err(_) => Err(ClientError::Io(io::ErrorKind::TimedOut.into())),
         }
-        retries += 1;
-        tokio::time::sleep(CONNECT_PAUSE).await;
-        connected = AsyncClient::connect(addr).await;
+    };
+    let mut retries = 0;
+    loop {
+        match connect().await {
+            r @ (Ok(_) | Err(ClientError::Server { .. })) => return (r, retries),
+            // The whole timeout spent: trying again would wait as long again.
+            Err(e) if e.is_timeout() => return (Err(e), retries),
+            Err(e) if retries >= CONNECT_TRIES => return (Err(e), retries),
+            Err(_) => {
+                retries += 1;
+                tokio::time::sleep(CONNECT_PAUSE).await;
+            }
+        }
     }
-    (connected, retries)
 }
 
 async fn async_client(
