@@ -1187,6 +1187,25 @@ fn run_async(config: &LoadConfig, workers: Option<usize>) -> LoadOutcome {
 
 /// One client task: connects, waits for the others, then works until
 /// `stop`, as [`client`] does in the closed loop or idle.
+/// [`connect_retrying_within`] for a client that is a tokio task.
+async fn async_connect_retrying_within(
+    addr: SocketAddr,
+    timeout: Duration,
+) -> (Result<AsyncClient, ClientError>, u64) {
+    let _ = timeout;
+    let mut retries = 0;
+    let mut connected = AsyncClient::connect(addr).await;
+    while connected.is_err() && retries < CONNECT_TRIES {
+        if let Err(ClientError::Server { .. }) = connected {
+            break;
+        }
+        retries += 1;
+        tokio::time::sleep(CONNECT_PAUSE).await;
+        connected = AsyncClient::connect(addr).await;
+    }
+    (connected, retries)
+}
+
 async fn async_client(
     config: &LoadConfig,
     index: usize,
@@ -1196,15 +1215,8 @@ async fn async_client(
     stop: &AtomicBool,
 ) -> Counted {
     let mut counted = Counted::default();
-    let mut connected = AsyncClient::connect(config.addr).await;
-    while connected.is_err() && counted.connect_retries < CONNECT_TRIES {
-        if let Err(ClientError::Server { .. }) = connected {
-            break;
-        }
-        counted.connect_retries += 1;
-        tokio::time::sleep(CONNECT_PAUSE).await;
-        connected = AsyncClient::connect(config.addr).await;
-    }
+    let (connected, retries) = async_connect_retrying_within(config.addr, HANDSHAKE_TIMEOUT).await;
+    counted.connect_retries = retries;
     ready.wait().await;
     go.wait().await;
     let w = *window
@@ -1255,4 +1267,68 @@ async fn async_client(
         }
     }
     counted
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    /// Issue #97: a server that let a client in and never answered kept
+    /// the load generator waiting forever. A handshake that times out is
+    /// not tried again: that would wait up to `CONNECT_TRIES` times as long.
+    #[test]
+    fn a_handshake_that_times_out_is_not_tried_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Accepts everyone and answers no one.
+        thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Ok((s, _)) = listener.accept() {
+                held.push(s);
+            }
+        });
+
+        let (done, outcome) = mpsc::channel();
+        thread::spawn(move || {
+            let (result, retries) = connect_retrying_within(addr, Duration::from_millis(200));
+            let _ = done.send((result.is_err(), retries));
+        });
+        let (failed, retries) = outcome
+            .recv_timeout(Duration::from_secs(10))
+            .expect("came back within 10 s");
+        assert!(failed);
+        assert_eq!(retries, 0);
+    }
+
+    /// The same for a client that is a tokio task (`--driver async`).
+    #[test]
+    fn an_async_handshake_that_times_out_is_not_tried_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Ok((s, _)) = listener.accept() {
+                held.push(s);
+            }
+        });
+
+        let (done, outcome) = mpsc::channel();
+        thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let (result, retries) = runtime.block_on(async_connect_retrying_within(
+                addr,
+                Duration::from_millis(200),
+            ));
+            let _ = done.send((result.err().map(|e| e.is_timeout()), retries));
+        });
+        let (timed_out, retries) = outcome
+            .recv_timeout(Duration::from_secs(10))
+            .expect("came back within 10 s");
+        assert_eq!(timed_out, Some(true));
+        assert_eq!(retries, 0);
+    }
 }

@@ -1424,7 +1424,7 @@ pub(crate) mod tests {
     /// The server's state for a test, on a simulated disk.
     fn shared_for(max_connections: usize) -> Arc<Shared<oakdb::fs::sim::SimFs>> {
         Arc::new(Shared {
-            db: Db::open_with(oakdb::fs::sim::SimFs::new(), "/oak").unwrap(),
+            db: Arc::new(Db::open_with(oakdb::fs::sim::SimFs::new(), "/oak").unwrap()),
             allow: Allowlist::default(),
             max_connections,
             active: AtomicUsize::new(0),
