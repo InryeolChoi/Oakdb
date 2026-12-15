@@ -206,6 +206,13 @@ impl Default for Config {
     }
 }
 
+/// When a limit that starts now runs out, or `None` if that is too far off
+/// to say: `--handshake-timeout 1e18` parses, and adding it to now would
+/// panic (review S5). So far off is no limit.
+pub(crate) fn deadline_after(limit: Duration) -> Option<Instant> {
+    Instant::now().checked_add(limit)
+}
+
 /// `None` for a limit of zero, which means none.
 fn limit(d: Option<Duration>) -> Option<Duration> {
     d.filter(|d| !d.is_zero())
@@ -1054,7 +1061,7 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
     // client that has not said HELLO yet too. The whole HELLO has one
     // deadline, so a client dripping a byte at a time meets it too
     // (design 0032 Q1).
-    let hello_by = shared.handshake.map(|limit| Instant::now() + limit);
+    let hello_by = shared.handshake.and_then(deadline_after);
     let left = || hello_by.map(|by| by.saturating_duration_since(Instant::now()));
     match wait_for_frame(
         shared,
@@ -1185,7 +1192,7 @@ fn wait_for_frame<F: Fs>(
 ) -> io::Result<Wait> {
     use std::io::BufRead;
     let started = Instant::now();
-    let deadline = idle.map(|idle| started + idle);
+    let deadline = idle.and_then(|idle| started.checked_add(idle));
     loop {
         if shared.shutting_down(in_transaction) {
             return Ok(Wait::ShuttingDown);
@@ -1273,7 +1280,7 @@ impl<'a, 'r, 's, F: Fs> Rest<'a, 'r, 's, F> {
 
 impl<F: Fs> Read for Rest<'_, '_, '_, F> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let idle_until = match (self.idle.map(|idle| Instant::now() + idle), self.until) {
+        let idle_until = match (self.idle.and_then(deadline_after), self.until) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };

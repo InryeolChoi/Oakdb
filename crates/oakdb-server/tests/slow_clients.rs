@@ -28,7 +28,13 @@ const LIMIT: Duration = Duration::from_millis(600);
 /// How long a test waits on the server before failing instead of hanging.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-const SLOW_WRITE_LIMIT: Duration = Duration::from_millis(2000);
+/// The write limit of the slow reader's test. Progress reaches the server
+/// in chunks the system decides: up to 0.8 s apart on macOS (design 0032
+/// I1), and on Linux an async write waits until about half of what it
+/// queued is gone, seconds for this reader (experiment 0024, finding D,
+/// left to #105). So the limit is generous here: this test says a steady
+/// reader is not cut, not how exactly progress is counted.
+const SLOW_WRITE_LIMIT: Duration = Duration::from_secs(10);
 
 /// Rows in `big`, each about 100 bytes: a SELECT of them all is far more
 /// than a socket's buffers hold.
@@ -159,30 +165,32 @@ fn a_hello_half_said_is_answered_0x42_and_its_seat_comes_back() {
 
 #[test]
 fn a_hello_dripped_a_byte_at_a_time_meets_one_deadline() {
-    let (addr, _monitor) = start(config());
+    let (addr, monitor) = start(config());
     let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(TIMEOUT)).unwrap();
     let started = Instant::now();
-    // A byte every LIMIT / 3: each read finds a byte well within the
-    // limit, but the whole HELLO would take more than three limits.
-    let bytes = hello();
-    let mut sent = 0;
-    for b in &bytes {
-        if s.write_all(&[*b]).is_err() {
-            break;
+    // A byte every LIMIT / 3, to the end, on a thread of its own: each read
+    // finds a byte well within the limit, so a limit per read would never
+    // cut it, and the whole HELLO would be in after about four limits. One
+    // deadline cuts it after one (review P3).
+    let mut dripper = s.try_clone().unwrap();
+    let drip = thread::spawn(move || {
+        for b in hello() {
+            if dripper.write_all(&[b]).is_err() {
+                break;
+            }
+            thread::sleep(LIMIT / 3);
         }
-        sent += 1;
-        thread::sleep(LIMIT / 3);
-        if started.elapsed() > LIMIT * 2 {
-            break;
-        }
-    }
-    assert!(sent < bytes.len(), "the whole HELLO went out");
-    match response(&mut s) {
-        Some(Response::Error { code, .. }) => assert_eq!(code, code::HANDSHAKE),
+    });
+    match read_frame(&mut s).map(|f| f.map(|f| Response::decode(f).unwrap())) {
+        Ok(Some(Response::Error { code, .. })) => assert_eq!(code, code::HANDSHAKE),
         other => panic!("expected ERROR 0x42, got {other:?}"),
     }
-    let took = started.elapsed();
-    assert!(took < LIMIT * 3, "cut only after {took:?}");
+    let cut = started.elapsed();
+    assert!(cut >= LIMIT, "cut after {cut:?}, before the limit");
+    assert!(cut < LIMIT * 2, "cut only after {cut:?}: a limit per read?");
+    drip.join().unwrap();
+    wait_for_connections(&monitor, 0);
 }
 
 #[test]
@@ -236,7 +244,7 @@ fn a_client_that_reads_slowly_but_steadily_gets_the_whole_answer() {
     let (addr, _monitor) = start(config().with(|c| c.write_timeout = Some(SLOW_WRITE_LIMIT)));
     let mut s = said_hello(addr);
     s.write_all(&query_frame("SELECT id, v FROM big")).unwrap();
-    // 64 KiB every LIMIT / 4, through a buffer as a real client reads:
+    // 64 KiB every 0.1 s, through a buffer as a real client reads:
     // slower than the server writes, never a whole limit without
     // progress. (Reading a few bytes at a time would not do: the
     // receiver tells the sender of room only once enough has been read,
@@ -245,7 +253,7 @@ fn a_client_that_reads_slowly_but_steadily_gets_the_whole_answer() {
     struct Slow<'a>(&'a mut TcpStream);
     impl Read for Slow<'_> {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            thread::sleep(LIMIT / 4);
+            thread::sleep(Duration::from_millis(100));
             // A large read skips the buffer and comes here directly.
             let n = buf.len().min(64 * 1024);
             self.0.read(&mut buf[..n])
@@ -261,6 +269,25 @@ fn a_client_that_reads_slowly_but_steadily_gets_the_whole_answer() {
         Response::Rows { rows, .. } => assert_eq!(rows.len(), BIG_ROWS),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_limit_too_far_off_to_reach_means_no_limit_and_no_panic() {
+    // `--handshake-timeout 1e18` parses; a deadline that far off cannot be
+    // added to now, and must not panic the connection (review S5).
+    let far = Duration::from_secs(u64::MAX / 2);
+    let (addr, monitor) = start(config().with(|c| {
+        c.handshake_timeout = Some(far);
+        c.write_timeout = Some(far);
+        c.idle_timeout = Some(far);
+        c.idle_in_transaction_timeout = Some(far);
+    }));
+    let mut c = Client::connect(addr).unwrap();
+    c.set_timeout(Some(TIMEOUT)).unwrap();
+    for sql in ["BEGIN", "INSERT INTO t VALUES (7)", "COMMIT", "SELECT id FROM t"] {
+        c.query(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    assert_eq!(monitor.connections(), 1);
 }
 
 #[test]

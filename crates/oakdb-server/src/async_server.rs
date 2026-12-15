@@ -45,8 +45,9 @@ use crate::protocol::{
     FIRST_READ, VERSION,
 };
 use crate::server::{
-    error_frame, idle_error, no_hello_message, respond, rolled_back_on_error, shut_session,
-    timed_out, warn_if_old, Lingering, Open, Shared, Slot, LINGER, SHUTTING_DOWN_MESSAGE, TICK,
+    deadline_after, error_frame, idle_error, no_hello_message, respond, rolled_back_on_error,
+    shut_session, timed_out, warn_if_old, Lingering, Open, Shared, Slot, LINGER,
+    SHUTTING_DOWN_MESSAGE, TICK,
 };
 
 /// A connection: the socket, read through a buffer. Writes go straight
@@ -230,7 +231,7 @@ async fn serve<F: Fs>(shared: &Shared<F>, conn: &mut Conn, peer: SocketAddr) -> 
     // The handshake, waited for as any frame is, so a shutdown reaches a
     // client that has not said HELLO yet too. The whole HELLO has one
     // deadline, as in the thread server (design 0032 Q1).
-    let hello_by = shared.handshake.map(|limit| Instant::now() + limit);
+    let hello_by = shared.handshake.and_then(deadline_after);
     let left = hello_by.map(|by| by.saturating_duration_since(Instant::now()));
     match wait_for_frame(shared, conn, left, &mut open, peer, false).await? {
         Wait::Ready => {}
@@ -357,7 +358,7 @@ async fn wait_for_frame<F: Fs>(
     peer: SocketAddr,
     in_transaction: bool,
 ) -> io::Result<Wait> {
-    let deadline = idle.map(|idle| Instant::now() + idle);
+    let deadline = idle.and_then(deadline_after);
     loop {
         if shared.shutting_down(in_transaction) {
             return Ok(Wait::ShuttingDown);
@@ -470,7 +471,7 @@ async fn read_some<F: Fs>(
     in_transaction: bool,
     stopped: &mut bool,
 ) -> io::Result<usize> {
-    let idle_until = idle.map(|idle| Instant::now() + idle);
+    let idle_until = idle.and_then(deadline_after);
     tokio::select! {
         biased;
         () = closing(shared, in_transaction, TICK) => {
