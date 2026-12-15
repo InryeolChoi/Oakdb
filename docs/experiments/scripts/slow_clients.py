@@ -137,9 +137,9 @@ def stops_reading(server, in_transaction):
         except OSError:
             break
     since = time.monotonic()
-    took, line = server.let_go(port, since, 90)
+    took, line = server.let_go(port, since, 300)
     where = "inside a transaction" if in_transaction else "outside a transaction"
-    result = f"stops reading {where}: " + (f"let go after {took:.1f} s ({line})" if took else "still held after 90 s")
+    result = f"stops reading {where}: " + (f"let go after {took:.1f} s ({line})" if took else "still held after 300 s")
     s.close()
     if in_transaction:
         out = subprocess.run(
