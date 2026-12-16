@@ -44,7 +44,7 @@ use oakdb::fs::Fs;
 use oakdb::Db;
 
 pub use error::{every_kind, SqlError, TransactionError};
-pub use session::{OwnedSession, Pending, Session, SessionOn};
+pub use session::{OwnedSession, Pending, Prepared, Session, SessionOn};
 
 /// Runs one SQL statement on `db` and returns what it produced.
 ///
