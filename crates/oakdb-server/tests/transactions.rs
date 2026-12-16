@@ -372,10 +372,11 @@ fn stopping_halfway_through_a_frame_in_a_transaction_also_times_out() {
 
 #[test]
 fn a_client_that_stops_reading_a_large_result_in_a_transaction_is_cut_off() {
-    // The write timeout (Q5): a SELECT whose rows the client never reads
-    // fills the socket buffers, and the server gives up on the write
-    // instead of holding the transaction forever.
-    let config = config().with(|c| c.idle_in_transaction_timeout = Some(SHORT));
+    // The write timeout (Q5, and since issue #103 a limit of its own,
+    // design 0032 Q3): a SELECT whose rows the client never reads fills
+    // the socket buffers, and the server gives up on the write instead of
+    // holding the transaction forever.
+    let config = config().with(|c| c.write_timeout = Some(SHORT));
     ends_in_rollback(config, |mut stream| {
         // Half a MiB per row, in a table of their own.
         let blob = "ab".repeat(512 * 1024);

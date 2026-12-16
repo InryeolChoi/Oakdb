@@ -1,0 +1,27 @@
+== thread (defaults: --handshake-timeout 10, --write-timeout 60)
+  1000 half-said HELLOs: {'0x42': 1000}; heard after 10.0–10.1 s (median 10.0)
+  stops reading outside a transaction: still held after 90 s
+  stops reading inside a transaction: still held after 90 s; the INSERT was rolled back
+== async (defaults: --handshake-timeout 10, --write-timeout 60)
+  1000 half-said HELLOs: {'0x42': 1000}; heard after 10.0–10.1 s (median 10.0)
+  stops reading outside a transaction: let go after 65.6 s (oakdb: connection from 127.0.0.1:61630: timed out)
+  stops reading inside a transaction: let go after 65.1 s (oakdb: connection from 127.0.0.1:61663: sending timed out; the open transaction was rolled back and the connection closed); the INSERT was rolled back
+idle thread n=9000: opened in 616.3ms; HELLO said: 2046 seated, 2453 refused 0x45, 1 failed to connect; half-said HELLOs: 0 open, 4500 closed by the server after 17 s
+  server before: 6256 KB, 4 threads; with them: 115536 KB, 4096 threads (12.1 KB a connection)
+  working client before: 194498 queries, p50 15µs, p99 20.5µs, max 124.4µs
+  working client with them: 177343 queries, p50 16µs, p99 40.9µs, max 3.5ms
+  one more client after: seated
+idle async n=9000: opened in 403.8ms; HELLO said: 4500 seated, 0 refused 0x45, 0 failed to connect; half-said HELLOs: 0 open, 4500 closed by the server after 17 s
+  server before: 6688 KB, 11 threads; with them: 174336 KB, 11 threads (18.6 KB a connection)
+  working client before: 179966 queries, p50 16µs, p99 20.2µs, max 151.9µs
+  working client with them: 171544 queries, p50 17µs, p99 22.0µs, max 4.5ms
+  one more client after: seated
+== write-timeout sweep (thread, outside a transaction)
+thread 1 stops reading outside a transaction: let go after 2.0 s (oakdb: connection from 127.0.0.1:63325: Resource temporarily unavailable (os error 35))
+thread 5 stops reading outside a transaction: let go after 15.1 s (oakdb: connection from 127.0.0.1:63329: Resource temporarily unavailable (os error 35))
+thread 20 stops reading outside a transaction: let go after 45.6 s (oakdb: connection from 127.0.0.1:63336: Resource temporarily unavailable (os error 35))
+
+[exited with code 0]
+thread 60 stops reading outside a transaction: let go after 125.1 s (oakdb: connection from 127.0.0.1:63506: Resource temporarily unavailable (os error 35))
+async 60 stops reading outside a transaction: let go after 65.2 s (oakdb: connection from 127.0.0.1:63529: timed out)
+== CI ubuntu-latest run 49481034570: io_async::a_client_that_reads_slowly_but_steadily_gets_the_whole_answer FAILED (Truncated)
