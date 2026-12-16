@@ -846,24 +846,31 @@ fn refuse_with(
         // send a reset, which can wipe out the error before the client
         // reads it (issue #97): read off what has come, as below.
     }
-    // At most MAX_DRAIN bytes: a client that keeps sending must not hold
-    // the accepting thread (review P9). What comes after the reading off
-    // can still meet a reset (design 0031, a known limit).
+    // What comes after the reading off can still meet a reset (design
+    // 0031, a known limit).
     if stream.set_nonblocking(true).is_ok() {
-        let mut sink = [0u8; 4096];
-        let mut drained = 0;
-        while drained < MAX_DRAIN {
-            match (&*stream).read(&mut sink) {
-                Ok(n) if n > 0 => drained += n,
-                _ => break,
-            }
+        read_off(|sink| (&*stream).read(sink));
+    }
+}
+
+/// Reads off what has already arrived, with `read`, which does not wait,
+/// and at most [`MAX_DRAIN`] bytes: a client that keeps sending must not
+/// hold the accepting thread (review P9) or an async worker (issue #117
+/// N1).
+pub(crate) fn read_off(mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) {
+    let mut sink = [0u8; 4096];
+    let mut drained = 0;
+    while drained < MAX_DRAIN {
+        match read(&mut sink) {
+            Ok(n) if n > 0 => drained += n,
+            _ => break,
         }
     }
 }
 
 /// How much a refusal reads off a socket it cannot linger on: a HELLO and
 /// more, far less than a client could keep sending.
-const MAX_DRAIN: usize = 64 * 1024;
+pub(crate) const MAX_DRAIN: usize = 64 * 1024;
 
 /// One of the `max_connections` seats, given back when dropped.
 pub(crate) struct Slot<F: Fs> {

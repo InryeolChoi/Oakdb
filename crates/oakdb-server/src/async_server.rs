@@ -49,9 +49,9 @@ use crate::protocol::{
     Response, FIRST_READ, VERSION,
 };
 use crate::server::{
-    deadline_after, error_frame, idle_error, no_hello_message, respond, rolled_back_on_error,
-    shut_session, timed_out, warn_if_old, Lingering, Open, Shared, Slot, LINGER,
-    SHUTTING_DOWN_MESSAGE, TICK,
+    deadline_after, error_frame, idle_error, no_hello_message, read_off, respond,
+    rolled_back_on_error, shut_session, timed_out, warn_if_old, Lingering, Open, Shared, Slot,
+    LINGER, SHUTTING_DOWN_MESSAGE, TICK,
 };
 
 /// A connection: the socket, read through a buffer. Writes go straight
@@ -152,8 +152,10 @@ where
 /// Sends an error to a client turned away at the door, on a task of its
 /// own, and closes once it has had a moment to read it. Past
 /// [`crate::server::MAX_LINGERING`] such clients the socket closes at
-/// once, after reading off what has already arrived, as in the thread
-/// server.
+/// once, after reading off what has already arrived, at most
+/// `MAX_DRAIN` bytes as in the thread server: the reading does not wait,
+/// so a client that keeps sending would otherwise hold the worker (issue
+/// #117 N1).
 fn refuse(lingering: &Arc<AtomicUsize>, stream: TcpStream, code: u8, message: String) {
     let turn = Lingering::take(lingering);
     tokio::spawn(async move {
@@ -165,10 +167,7 @@ fn refuse(lingering: &Arc<AtomicUsize>, stream: TcpStream, code: u8, message: St
                 linger(&mut conn).await;
                 drop(turn);
             }
-            None => {
-                let mut sink = [0u8; 4096];
-                while matches!(conn.get_ref().try_read(&mut sink), Ok(n) if n > 0) {}
-            }
+            None => read_off(|sink| conn.get_ref().try_read(sink)),
         }
     });
 }
@@ -624,7 +623,7 @@ async fn send(conn: &mut Conn, response: &Response, limit: Option<Duration>) -> 
     send_encoded(conn, response.encode(), limit).await
 }
 
-/// Writes an encoded response, or, if it could not be encoded, 0x48.
+/// Writes an encoded response, or, if it could not be encoded, 0x44.
 async fn send_encoded(
     conn: &mut Conn,
     encoded: Encoded,
@@ -718,6 +717,26 @@ mod tests {
     use crate::protocol::{code, read_frame, write_frame, Request, Response, VERSION};
     use crate::server::tests::{shared_for, PANIC};
     use crate::server::Slot;
+
+    /// A refused client that the server cannot linger on, and that keeps
+    /// sending, does not hold the worker: the server reads off at most
+    /// `MAX_DRAIN` bytes, as the thread server does (issue #117 N1).
+    #[test]
+    fn reading_off_a_refused_client_stops_after_max_drain() {
+        // A client that always has more to send, cut at 1 MiB so the test
+        // ends even when the reading does not.
+        let endless = 1024 * 1024;
+        let mut taken = 0;
+        super::read_off(|sink| {
+            if taken >= endless {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            taken += sink.len();
+            Ok(sink.len())
+        });
+        let bound = crate::server::MAX_DRAIN + 4096;
+        assert!(taken <= bound, "read {taken} bytes, over {bound}");
+    }
 
     /// A statement that reads many rows, so runs off the worker, and that
     /// panics there in a test build.
