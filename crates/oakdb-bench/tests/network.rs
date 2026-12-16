@@ -466,3 +466,64 @@ fn context_switches_are_counted() {
     let after = net::context_switches();
     assert!(after > before, "{before} -> {after}");
 }
+
+/// W4 (issue #96, design 0033 Q1): big readers read the whole table, over
+/// and over, next to the point readers; they are counted apart, so the
+/// point readers' numbers stay those of the point readers alone.
+#[test]
+fn big_readers_read_the_whole_table_and_are_counted_apart() {
+    for driver in [
+        net::Driver::Threads,
+        net::Driver::Async { workers: Some(2) },
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let addr = oak_server(dir.path(), 64);
+        let out = net::run_load(&LoadConfig {
+            driver,
+            big_readers: 2,
+            ..load(addr, NetWorkload::N2, 4)
+        });
+        assert_eq!(out.connect_failures, 0, "{driver:?}: {out:?}");
+        assert_eq!(out.errors, 0, "{driver:?}: {out:?}");
+        assert!(out.commits > 0, "{driver:?}: {out:?}");
+        assert_eq!(out.latency.count(), out.commits, "{driver:?}");
+        assert!(out.big_commits > 0, "{driver:?}: {out:?}");
+        assert_eq!(out.big_latency.count(), out.big_commits, "{driver:?}");
+        assert_eq!(
+            out.big_rows,
+            out.big_total * PRELOAD as u64,
+            "{driver:?}: every big read returns every row"
+        );
+        // A point read is far quicker than a read of the whole table: had
+        // the big reads gone into the point readers' numbers, their median
+        // would not be below the big reads'.
+        assert!(
+            out.latency.quantile(0.5) < out.big_latency.quantile(0.5),
+            "{driver:?}: {out:?}"
+        );
+        // Four point readers, by Little's law: the big readers not among them.
+        let little = out.little.unwrap();
+        assert!((0.5..1.5).contains(&little), "{driver:?}: little={little}");
+        let line = out.line();
+        for field in [
+            "big=2 ",
+            "big_commits=",
+            "big_total=",
+            "big_p50_us=",
+            "big_rows=",
+        ] {
+            assert!(line.contains(field), "{field} in {line}");
+        }
+    }
+}
+
+/// Without big readers the line says so and counts none.
+#[test]
+fn no_big_readers_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = oak_server(dir.path(), 64);
+    let out = net::run_load(&load(addr, NetWorkload::N2, 2));
+    assert_eq!(out.big_commits, 0);
+    assert_eq!(out.big_rows, 0);
+    assert!(out.line().contains("big=0 "), "{}", out.line());
+}

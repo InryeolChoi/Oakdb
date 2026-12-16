@@ -298,12 +298,14 @@ struct Work {
     rng: Rng,
     /// Rows this client has inserted, for its next new id.
     inserted: u64,
+    /// A big reader: reads the whole table instead of `workload` (W4).
+    big: bool,
 }
 
 /// How one request ended.
 enum Ended {
-    /// It succeeded, after `retries` conflicts.
-    Done { retries: u64 },
+    /// It succeeded, after `retries` conflicts, with `rows` rows found.
+    Done { retries: u64, rows: u64 },
     /// The server answered with an error that leaves the connection open.
     Failed { retries: u64 },
     /// The connection is gone: this client stops.
@@ -334,6 +336,9 @@ impl Work {
 
     /// The statements of one request.
     fn next(&mut self) -> Vec<String> {
+        if self.big {
+            return vec![BIG_READ.to_owned()];
+        }
         match self.workload {
             NetWorkload::N1 => vec![self.insert()],
             NetWorkload::N2 => vec![self.read()],
@@ -366,9 +371,10 @@ impl Work {
         let statements = self.next();
         let mut retries = 0;
         'again: loop {
+            let mut rows = 0;
             for sql in &statements {
                 match client.query(sql) {
-                    Ok(_) => {}
+                    Ok(out) => rows += found(&out),
                     Err(ClientError::Server { code: c, .. }) if c == code::CONFLICT => {
                         retries += 1;
                         if client.in_transaction() && rollback(client).is_err() {
@@ -385,8 +391,19 @@ impl Work {
                     Err(_) => return Ended::Lost { retries },
                 }
             }
-            return Ended::Done { retries };
+            return Ended::Done { retries, rows };
         }
+    }
+}
+
+/// What a big reader sends (W4): every row of the preloaded table.
+const BIG_READ: &str = "SELECT id, v FROM t";
+
+/// How many rows an answer holds.
+fn found(out: &Output) -> u64 {
+    match out {
+        Output::Rows { rows, .. } => rows.len() as u64,
+        _ => 0,
     }
 }
 
@@ -459,6 +476,10 @@ pub struct LoadConfig {
     /// wait inside the transaction, holding a snapshot (design 0030 Q10,
     /// W3).
     pub idle_in_transaction: usize,
+    /// Big readers (W4, issue #96, design 0033): clients past `clients`
+    /// that read the whole table over and over, counted apart from the
+    /// rest in [`LoadOutcome`]'s `big_` fields.
+    pub big_readers: usize,
 }
 
 /// What runs the load generator's clients.
@@ -500,6 +521,7 @@ impl LoadConfig {
             extra_clients: 0,
             driver: Driver::Threads,
             idle_in_transaction: 0,
+            big_readers: 0,
         }
     }
 }
@@ -525,6 +547,15 @@ pub struct LoadOutcome {
     pub latency: Histogram,
     /// Open loop: how late each counted request was sent after it was due.
     pub late: Histogram,
+    /// Big readers' reads that succeeded with their answer in the window
+    /// (W4): not in `commits`, `latency` or the per-client counts.
+    pub big_commits: u64,
+    /// Big readers' reads that succeeded at any time.
+    pub big_total: u64,
+    /// Rows the big readers' reads returned, all of them together.
+    pub big_rows: u64,
+    /// Latency of each read counted in `big_commits`, in µs.
+    pub big_latency: Histogram,
     /// The fewest requests one client had counted.
     pub thread_min: u64,
     /// The most requests one client had counted.
@@ -561,6 +592,16 @@ impl LoadOutcome {
         }
     }
 
+    /// Big readers' reads counted a second (W4).
+    pub fn big_per_second(&self) -> f64 {
+        let secs = self.config.window.as_secs_f64();
+        if secs == 0.0 {
+            0.0
+        } else {
+            self.big_commits as f64 / secs
+        }
+    }
+
     /// One line of `name=value` fields: what `net_load` prints.
     pub fn line(&self) -> String {
         let c = &self.config;
@@ -574,13 +615,15 @@ impl LoadOutcome {
             String::new()
         };
         format!(
-            "driver={} clients={} workload={} mode={} rate={rate} extra={} window_s={:.3} commits={} \
+            "driver={} clients={} big={} workload={} mode={} rate={rate} extra={} window_s={:.3} commits={} \
              total_commits={} per_second={:.1} errors={} retries={} unanswered={} p50_us={:.1} \
              p99_us={:.1} p999_us={p999} mean_us={:.1} thread_min={} thread_max={} \
              connect_us={} connect_failures={} connect_retries={} rejected={} reject_us={} late_p99_us={:.1} \
-             little={} load_cpu_us={} hot_sum={} hist={} late_hist={}",
+             little={} load_cpu_us={} hot_sum={} big_commits={} big_total={} big_per_second={:.2} big_p50_us={:.1} \
+             big_p99_us={:.1} big_rows={} hist={} late_hist={} big_hist={}",
             c.driver.name(),
             c.clients,
+            c.big_readers,
             c.workload.name(),
             c.mode.name(),
             c.extra_clients,
@@ -605,8 +648,15 @@ impl LoadOutcome {
             self.little.map_or(String::new(), |l| format!("{l:.3}")),
             self.cpu_us,
             self.hot_sum.map_or(String::new(), |s| s.to_string()),
+            self.big_commits,
+            self.big_total,
+            self.big_per_second(),
+            self.big_latency.quantile(0.5),
+            self.big_latency.quantile(0.99),
+            self.big_rows,
             self.latency.encode(),
             self.late.encode(),
+            self.big_latency.encode(),
         )
     }
 }
@@ -626,6 +676,10 @@ struct Counted {
     late: Histogram,
     connected: bool,
     connect_retries: u64,
+    /// A big reader's counts (W4).
+    big: bool,
+    /// Rows its successful requests returned.
+    rows: u64,
 }
 
 /// When the window opens and closes, set once every client is connected.
@@ -751,7 +805,10 @@ fn client(
     window: &OnceLock<Window>,
     stop: &AtomicBool,
 ) -> Counted {
-    let mut counted = Counted::default();
+    let mut counted = Counted {
+        big: index >= config.clients,
+        ..Counted::default()
+    };
     let (connected, retries) = connect_retrying(config.addr);
     counted.connect_retries = retries;
     ready.wait();
@@ -772,6 +829,7 @@ fn client(
         hot: config.hot as u64,
         rng: Rng::new(config.seed, index),
         inserted: 0,
+        big: index >= config.clients,
     };
     match config.mode {
         Mode::Idle { hold } => {
@@ -813,7 +871,10 @@ fn client(
                 let ended = work.run(&mut client);
                 let answered = Instant::now();
                 let (retries, lost, ok) = match ended {
-                    Ended::Done { retries } => (retries, false, true),
+                    Ended::Done { retries, rows } => {
+                        counted.rows += rows;
+                        (retries, false, true)
+                    }
                     Ended::Failed { retries } => (retries, false, false),
                     Ended::Lost { retries } => (retries, true, false),
                 };
@@ -885,23 +946,24 @@ fn hot_sum(addr: SocketAddr) -> Option<u64> {
 /// Runs the load once and reports what it measured.
 pub fn run_load(config: &LoadConfig) -> LoadOutcome {
     assert!(
-        config.clients <= MAX_CLIENTS,
+        config.clients + config.big_readers <= MAX_CLIENTS,
         "at most {MAX_CLIENTS} clients"
     );
     if let Driver::Async { workers } = config.driver {
         return run_async(config, workers);
     }
     let _ = oakdb_server::rlimit::raise_fd_limit(
-        (config.clients + config.extra_clients) as u64 * 2 + 64,
+        (config.clients + config.big_readers + config.extra_clients) as u64 * 2 + 64,
     );
-    let ready = Barrier::new(config.clients + 1);
-    let go = Barrier::new(config.clients + 1);
+    let all = config.clients + config.big_readers;
+    let ready = Barrier::new(all + 1);
+    let go = Barrier::new(all + 1);
     let window = OnceLock::new();
     let stop = AtomicBool::new(false);
     let extras = Mutex::new((0u64, 0u64));
     let (counted, connect_us, cpu) = thread::scope(|s| {
         let began = Instant::now();
-        let clients: Vec<_> = (0..config.clients)
+        let clients: Vec<_> = (0..all)
             .map(|i| {
                 let (ready, go, window, stop) = (&ready, &go, &window, &stop);
                 thread::Builder::new()
@@ -962,12 +1024,19 @@ fn outcome(
 ) -> LoadOutcome {
     let mut latency = Histogram::new();
     let mut late = Histogram::new();
+    let mut big_latency = Histogram::new();
+    let (big, counted): (Vec<Counted>, Vec<Counted>) = counted.into_iter().partition(|c| c.big);
     let connected: Vec<&Counted> = counted.iter().filter(|c| c.connected).collect();
     for c in &counted {
         latency.merge(&c.latency);
         late.merge(&c.late);
     }
+    for c in &big {
+        big_latency.merge(&c.latency);
+    }
     let sum = |f: fn(&Counted) -> u64| counted.iter().map(f).sum::<u64>();
+    let big_sum = |f: fn(&Counted) -> u64| big.iter().map(f).sum::<u64>();
+    let big_connected = big.iter().filter(|c| c.connected).count();
     let commits = sum(|c| c.commits);
     let little = match config.mode {
         Mode::Closed if commits > 0 && !config.window.is_zero() => {
@@ -981,16 +1050,17 @@ fn outcome(
         config: config.clone(),
         commits,
         total_commits: sum(|c| c.total),
-        errors: sum(|c| c.errors),
+        errors: sum(|c| c.errors) + big_sum(|c| c.errors),
         retries: sum(|c| c.retries),
-        unanswered: sum(|c| c.unanswered),
+        unanswered: sum(|c| c.unanswered) + big_sum(|c| c.unanswered),
         latency,
         late,
         thread_min: connected.iter().map(|c| c.commits).min().unwrap_or(0),
         thread_max: connected.iter().map(|c| c.commits).max().unwrap_or(0),
         connect_us,
-        connect_failures: (config.clients - connected.len()) as u64,
-        connect_retries: sum(|c| c.connect_retries),
+        connect_failures: (config.clients + config.big_readers - connected.len() - big_connected)
+            as u64,
+        connect_retries: sum(|c| c.connect_retries) + big_sum(|c| c.connect_retries),
         rejected,
         reject_us,
         cpu_us: cpu,
@@ -998,6 +1068,10 @@ fn outcome(
             .then(|| hot_sum(config.addr))
             .flatten(),
         little,
+        big_commits: big_sum(|c| c.commits),
+        big_total: big_sum(|c| c.total),
+        big_rows: big_sum(|c| c.rows),
+        big_latency,
     }
 }
 
@@ -1093,9 +1167,10 @@ impl Work {
         let statements = self.next();
         let mut retries = 0;
         'again: loop {
+            let mut rows = 0;
             for sql in &statements {
                 match client.query(sql).await {
-                    Ok(_) => {}
+                    Ok(out) => rows += found(&out),
                     Err(ClientError::Server { code: c, .. }) if c == code::CONFLICT => {
                         retries += 1;
                         if client.in_transaction && client.query("ROLLBACK").await.is_err() {
@@ -1112,7 +1187,7 @@ impl Work {
                     Err(_) => return Ended::Lost { retries },
                 }
             }
-            return Ended::Done { retries };
+            return Ended::Done { retries, rows };
         }
     }
 }
@@ -1127,7 +1202,8 @@ fn run_async(config: &LoadConfig, workers: Option<usize>) -> LoadOutcome {
         config.extra_clients, 0,
         "the async driver has no extra clients"
     );
-    let _ = oakdb_server::rlimit::raise_fd_limit(config.clients as u64 * 2 + 64);
+    let all = config.clients + config.big_readers;
+    let _ = oakdb_server::rlimit::raise_fd_limit(all as u64 * 2 + 64);
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder.enable_all().thread_name("load worker");
     if let Some(workers) = workers {
@@ -1137,12 +1213,12 @@ fn run_async(config: &LoadConfig, workers: Option<usize>) -> LoadOutcome {
         .build()
         .expect("the load generator's runtime starts");
     let (counted, connect_us, cpu) = runtime.block_on(async {
-        let ready = Arc::new(tokio::sync::Barrier::new(config.clients + 1));
-        let go = Arc::new(tokio::sync::Barrier::new(config.clients + 1));
+        let ready = Arc::new(tokio::sync::Barrier::new(all + 1));
+        let go = Arc::new(tokio::sync::Barrier::new(all + 1));
         let window = Arc::new(OnceLock::new());
         let stop = Arc::new(AtomicBool::new(false));
         let began = Instant::now();
-        let tasks: Vec<_> = (0..config.clients)
+        let tasks: Vec<_> = (0..all)
             .map(|i| {
                 let config = config.clone();
                 let (ready, go, window, stop) = (
@@ -1224,7 +1300,10 @@ async fn async_client(
     window: &OnceLock<Window>,
     stop: &AtomicBool,
 ) -> Counted {
-    let mut counted = Counted::default();
+    let mut counted = Counted {
+        big: index >= config.clients,
+        ..Counted::default()
+    };
     let (connected, retries) = async_connect_retrying_within(config.addr, HANDSHAKE_TIMEOUT).await;
     counted.connect_retries = retries;
     ready.wait().await;
@@ -1244,6 +1323,7 @@ async fn async_client(
         hot: config.hot as u64,
         rng: Rng::new(config.seed, index),
         inserted: 0,
+        big: index >= config.clients,
     };
     if let Mode::Idle { hold } = config.mode {
         if index < config.idle_in_transaction && client.query("BEGIN").await.is_err() {
@@ -1257,7 +1337,10 @@ async fn async_client(
         let ended = work.run_async(&mut client).await;
         let answered = Instant::now();
         let (retries, lost, ok) = match ended {
-            Ended::Done { retries } => (retries, false, true),
+            Ended::Done { retries, rows } => {
+                counted.rows += rows;
+                (retries, false, true)
+            }
             Ended::Failed { retries } => (retries, false, false),
             Ended::Lost { retries } => (retries, true, false),
         };
