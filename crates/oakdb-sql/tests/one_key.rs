@@ -9,7 +9,10 @@ use oakdb::Db;
 use oakdb_sql::{Output, OwnedSession};
 
 fn session() -> OwnedSession<SimFs> {
-    let db = Arc::new(Db::open_with(SimFs::new(), "/oak").unwrap());
+    session_on(Arc::new(Db::open_with(SimFs::new(), "/oak").unwrap()))
+}
+
+fn session_on(db: Arc<Db<SimFs>>) -> OwnedSession<SimFs> {
     let mut s = OwnedSession::new(db);
     s.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
         .unwrap();
@@ -18,14 +21,14 @@ fn session() -> OwnedSession<SimFs> {
     s
 }
 
-fn one_key(s: &OwnedSession<SimFs>, sql: &str) -> bool {
+fn one_key(s: &mut OwnedSession<SimFs>, sql: &str) -> bool {
     let prepared = s.prepare(sql).unwrap();
     s.touches_one_key(&prepared)
 }
 
 #[test]
 fn a_statement_on_one_primary_key_touches_one_key() {
-    let s = session();
+    let mut s = session();
     for sql in [
         "SELECT v FROM t WHERE id = 2",
         "SELECT * FROM t WHERE id = 2 AND v = 'b'",
@@ -37,13 +40,13 @@ fn a_statement_on_one_primary_key_touches_one_key() {
         "COMMIT",
         "ROLLBACK",
     ] {
-        assert!(one_key(&s, sql), "{sql}");
+        assert!(one_key(&mut s, sql), "{sql}");
     }
 }
 
 #[test]
 fn a_statement_that_may_read_many_rows_does_not() {
-    let s = session();
+    let mut s = session();
     for sql in [
         "SELECT * FROM t",
         "SELECT v FROM t WHERE v = 'a'",
@@ -54,7 +57,7 @@ fn a_statement_that_may_read_many_rows_does_not() {
         "DELETE FROM t",
         "DELETE FROM t WHERE id < 3",
     ] {
-        assert!(!one_key(&s, sql), "{sql}");
+        assert!(!one_key(&mut s, sql), "{sql}");
     }
 }
 
@@ -62,9 +65,9 @@ fn a_statement_that_may_read_many_rows_does_not() {
 /// counts as touching one key, so it is not sent anywhere to fail.
 #[test]
 fn a_statement_that_will_fail_counts_as_one_key() {
-    let s = session();
-    assert!(one_key(&s, "SELECT * FROM nope"));
-    assert!(one_key(&s, "SELECT * FROM t WHERE nope = 1"));
+    let mut s = session();
+    assert!(one_key(&mut s, "SELECT * FROM nope"));
+    assert!(one_key(&mut s, "SELECT * FROM t WHERE nope = 1"));
 }
 
 /// Inside a transaction the plan reads the transaction's own catalog: a
@@ -75,9 +78,37 @@ fn inside_a_transaction_the_plan_sees_the_transactions_own_tables() {
     s.execute("BEGIN").unwrap();
     s.execute("CREATE TABLE u (id INTEGER PRIMARY KEY, n INTEGER)")
         .unwrap();
-    assert!(one_key(&s, "SELECT n FROM u WHERE id = 1"));
-    assert!(!one_key(&s, "SELECT n FROM u"));
+    assert!(one_key(&mut s, "SELECT n FROM u WHERE id = 1"));
+    assert!(!one_key(&mut s, "SELECT n FROM u"));
     s.execute("ROLLBACK").unwrap();
+}
+
+/// Outside a transaction the session remembers the tables it planned on
+/// (design 0034, #115): a table no one had made yet is looked up again, so
+/// one created since is seen.
+#[test]
+fn outside_a_transaction_a_table_created_since_is_seen() {
+    let db = Arc::new(Db::open_with(SimFs::new(), "/oak").unwrap());
+    let mut s = session_on(Arc::clone(&db));
+    assert!(one_key(&mut s, "SELECT n FROM u"));
+    let mut other = OwnedSession::new(db);
+    other
+        .execute("CREATE TABLE u (id INTEGER PRIMARY KEY, n INTEGER)")
+        .unwrap();
+    assert!(!one_key(&mut s, "SELECT n FROM u"));
+    assert!(one_key(&mut s, "SELECT n FROM u WHERE id = 1"));
+}
+
+/// A table a transaction made and then rolled back is not remembered.
+#[test]
+fn a_table_of_a_rolled_back_transaction_is_not_remembered() {
+    let mut s = session();
+    s.execute("BEGIN").unwrap();
+    s.execute("CREATE TABLE u (id INTEGER PRIMARY KEY, n INTEGER)")
+        .unwrap();
+    assert!(!one_key(&mut s, "SELECT n FROM u"));
+    s.execute("ROLLBACK").unwrap();
+    assert!(one_key(&mut s, "SELECT n FROM u"));
 }
 
 /// A prepared statement runs as `start` would run its text.

@@ -62,10 +62,21 @@ import bench_network as bn  # noqa: E402
 # build. AB_SIDES="before=/other/target/release:async,after=target/release:async"
 # sets them, to set one build's async server against another's (issue
 # #108, design 0034 Q5); the default is ticket 28's threads against async.
-SIDES = {name: (path, kind) for name, rest in
-         (side.split("=", 1) for side in
-          os.environ.get("AB_SIDES", "").split(",") if side)
-         for path, kind in [rest.rsplit(":", 1)]}
+def parse_sides(text):
+    """AB_SIDES as {name: (build path, server kind)}: two sides or none."""
+    sides = {}
+    for side in filter(None, text.split(",")):
+        name, sep, rest = side.partition("=")
+        path, sep2, kind = rest.rpartition(":")
+        if not (name and sep and sep2 and path and kind in ("threads", "async")):
+            sys.exit(f"AB_SIDES: {side!r} is not name=path:threads|async")
+        sides[name] = (path, kind)
+    if len(sides) not in (0, 2):
+        sys.exit(f"AB_SIDES names {len(sides)} sides; an A/B needs two")
+    return sides
+
+
+SIDES = parse_sides(os.environ.get("AB_SIDES", ""))
 SERVERS = list(SIDES) or ["threads", "async"]
 A, B = SERVERS
 
@@ -130,20 +141,21 @@ def ask(server, line):
     return bn.fields(server.stdout.readline())
 
 
-def once(server_kind, load, clients, seed):
+def once(side, load, clients, seed):
     """One round: a fresh server, one load run, the server's counts. With
     every client connected (halfway through the window, or once the server
     counts them all for idle clients), the server's memory and threads are
     read."""
     wl = workload(load)
     wall, mono = time.time(), time.monotonic()
-    row = {"ts": time.strftime("%H:%M:%S"), "server": server_kind, "load": load, "workload": wl, "clients": clients,
+    build, kind = server_bin(side)
+    row = {"ts": time.strftime("%H:%M:%S"), "server": side, "load": load, "workload": wl, "clients": clients,
            "preload": PRELOAD,
            "time_wait_before": time_wait()}
     with tempfile.TemporaryDirectory(prefix="ab-") as d:
         server = subprocess.Popen(
-            [os.path.join(server_bin(server_kind)[0], "net_server"), "--server", server_bin(server_kind)[1],
-             *(["--async-workers", WORKERS] if server_bin(server_kind)[1] == "async" else []),
+            [os.path.join(build, "net_server"), "--server", kind,
+             *(["--async-workers", WORKERS] if kind == "async" else []),
              "--system", "oak", "--fs", "disk", "--port", "0", "--max-connections", MAX_CONNECTIONS, "--preload", PRELOAD,
              "--hot", HOT, "--data", d],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -296,13 +308,13 @@ def run(path, rounds):
         for clients in (IDLE if load == "w3" else CLIENTS):
             for r in range(rounds):
                 order = SERVERS if r % 2 == 0 else SERVERS[::-1]
-                for slot, server_kind in enumerate(order):
-                    if (load, clients, r, server_kind) in skip:
+                for slot, side in enumerate(order):
+                    if (load, clients, r, side) in skip:
                         continue
-                    row = once(server_kind, load, clients, seed=r + 1)
+                    row = once(side, load, clients, seed=r + 1)
                     row.update(kind="ab", round=r, slot=slot)
                     out.write(row)
-                    print(f"{load} clients={clients} round={r} {server_kind}: "
+                    print(f"{load} clients={clients} round={r} {side}: "
                           f"per_second={row.get('per_second', '')} p99_us={row.get('p99_us', '')} "
                           f"rss_mid={row.get('server_rss_kb_mid', '')} "
                           f"connect_failures={row.get('connect_failures', '')} "
@@ -315,8 +327,8 @@ def smoke():
     WARMUP, WINDOW, HOLD, PRELOAD = "0.1", "0.3", 0.3, "200"
     bn.build()
     for load in LOADS + ["w4b2"]:
-        for server_kind in SERVERS:
-            row = once(server_kind, load, 4, seed=1)
+        for side in SERVERS:
+            row = once(side, load, 4, seed=1)
             assert not row.get("failed"), row
             assert row.get("server_csw_run", 0) > 0 and "server_cpu_run_us" in row, row
             if load == "w3":
@@ -327,7 +339,7 @@ def smoke():
             if big(load):
                 assert int(row["big_commits"]) > 0, row
                 assert int(row["big_rows"]) == int(row["big_total"]) * int(PRELOAD), row
-            print(f"smoke {load} {server_kind}: ok", flush=True)
+            print(f"smoke {load} {side}: ok", flush=True)
 
 
 # ---- report ----
@@ -381,11 +393,11 @@ def compare(rows, load, field, fmt):
         cell = (lambda xs: f"{fmt(statistics.median(xs))} ({fmt(min(xs))}–{fmt(max(xs))})"
                 if xs else "–")
         ab = ratio(a, b)
-        aa_t, aa_a = aa(rows, A, load, clients, field), aa(rows, B, load, clients, field)
-        noise = max(spread(aa_t), spread(aa_a))
+        aa_a, aa_b = aa(rows, A, load, clients, field), aa(rows, B, load, clients, field)
+        noise = max(spread(aa_a), spread(aa_b))
         verdict = ("–" if ab is None else "difference" if spread(ab) > noise else "within A/A")
         f2 = lambda x: f"{x:.3f}" if x else "–"  # noqa: E731
-        print(f"| {clients} | {cell(a)} | {cell(b)} | {f2(ab)} | {f2(aa_t)} | {f2(aa_a)} | {verdict} |")
+        print(f"| {clients} | {cell(a)} | {cell(b)} | {f2(ab)} | {f2(aa_a)} | {f2(aa_b)} | {verdict} |")
 
 
 def per_request(rows, server, load, clients, field, slot=None):
@@ -423,9 +435,9 @@ def per_connection(rows):
             xs = values(rows, s, "w3", clients, "server_rss_kb_mid")
             per[s] = ((statistics.median(xs) - statistics.median(base[s])) / clients
                       if xs and base[s] else None)
-        t, a = per[A], per[B]
-        print(f"| {clients} | {t:.1f} | {a:.1f} | {a / t:.3f} |" if t and a else
-              f"| {clients} | {t} | {a} | – |")
+        a, b = per[A], per[B]
+        print(f"| {clients} | {a:.1f} | {b:.1f} | {b / a:.3f} |" if a and b else
+              f"| {clients} | {a} | {b} | – |")
 
 
 def mean_batch(rows):

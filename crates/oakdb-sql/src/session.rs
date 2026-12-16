@@ -1,14 +1,14 @@
 //! Sessions: BEGIN, COMMIT and ROLLBACK (issue #35, design 0023).
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::ops::Bound;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use oakdb::fs::StdFs;
 use oakdb::{CommitTicket, Db, DbHandle, TxnOn};
-
-use std::ops::Bound;
 
 use crate::error::TransactionError;
 use crate::parser::{self, Command, Statement};
@@ -62,12 +62,22 @@ pub struct SessionOn<H: DbHandle> {
     db: H,
     /// The transaction BEGIN opened, until COMMIT or ROLLBACK.
     txn: Option<TxnOn<H>>,
+    /// The committed tables [`SessionOn::touches_one_key`] planned on, by
+    /// name. A committed table never changes (there is no ALTER or DROP),
+    /// so it is read once instead of opening a transaction per statement
+    /// (#115). Only a hint for where a statement runs: the statement itself
+    /// reads the catalog again.
+    tables: HashMap<String, Arc<catalog::Table>>,
 }
 
 impl<H: DbHandle> SessionOn<H> {
     /// A session on `db`, with no transaction open.
     pub fn new(db: H) -> Self {
-        SessionOn { db, txn: None }
+        SessionOn {
+            db,
+            txn: None,
+            tables: HashMap::new(),
+        }
     }
 
     /// Runs one statement or transaction command, with an optional
@@ -118,29 +128,29 @@ impl<H: DbHandle> SessionOn<H> {
     /// does not. The async server runs the first kind on its worker and
     /// the rest on a thread of their own.
     ///
-    /// A statement that will fail at once (no such table or column) counts
-    /// as touching one key: it costs no more than one that does. The plan
-    /// reads the open transaction's catalog, or, outside one, the one
-    /// committed now.
-    pub fn touches_one_key(&self, prepared: &Prepared) -> bool {
+    /// Only the table and the WHERE are looked at. A statement whose table
+    /// or WHERE fails (no such table, no such column in WHERE) counts as
+    /// touching one key: it fails at once. One that fails elsewhere, on a
+    /// column of the SELECT list or of SET, is told by its WHERE as if it
+    /// did not fail; it fails just the same where it runs (#115).
+    ///
+    /// Inside a transaction the plan reads that transaction's catalog.
+    /// Outside one it reads the tables committed, which the session keeps
+    /// once read rather than opening a transaction each time (#115).
+    pub fn touches_one_key(&mut self, prepared: &Prepared) -> bool {
         let Command::Run(statement) = &prepared.0 else {
             return true;
         };
-        let (table, filter) = match statement {
+        // No wildcard here on purpose: a statement kind that changes a
+        // table once it exists (ALTER, DROP) must come through this match,
+        // and must then forget that table in `self.tables` (#115).
+        let (name, filter) = match statement {
             Statement::Select { table, filter, .. }
             | Statement::Update { table, filter, .. }
             | Statement::Delete { table, filter } => (table, filter),
             Statement::CreateTable { .. } | Statement::Insert { .. } => return true,
         };
-        let fresh;
-        let txn = match &self.txn {
-            Some(txn) => txn,
-            None => {
-                fresh = TxnOn::begin(self.db.clone());
-                &fresh
-            }
-        };
-        let Ok(table) = catalog::get(txn, table) else {
+        let Some(table) = self.table(name) else {
             return true;
         };
         let Some(filter) = filter else {
@@ -153,6 +163,21 @@ impl<H: DbHandle> SessionOn<H> {
             ),
             Err(_) => true,
         }
+    }
+
+    /// The table named `name` as this session sees it now, or `None` if
+    /// there is none: from the open transaction, or else from the tables
+    /// kept, reading a committed one the first time.
+    fn table(&mut self, name: &str) -> Option<Arc<catalog::Table>> {
+        if let Some(txn) = &self.txn {
+            return catalog::get(txn, name).ok().map(Arc::new);
+        }
+        if let Some(table) = self.tables.get(name) {
+            return Some(Arc::clone(table));
+        }
+        let table = Arc::new(catalog::get(&TxnOn::begin(self.db.clone()), name).ok()?);
+        self.tables.insert(name.to_owned(), Arc::clone(&table));
+        Some(table)
     }
 
     fn run(&mut self, command: Command) -> Result<Pending, SqlError> {
