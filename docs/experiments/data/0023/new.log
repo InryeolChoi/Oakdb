@@ -1,0 +1,45 @@
+idle thread n=10000: opened in 1.2s; HELLO said: 2046 seated, 2878 refused 0x45, 76 failed to connect; half-said HELLOs: 2046 open, 2954 closed by the server after 17 s
+  server before: 6176 KB, 4 threads; with them: 115424 KB, 4096 threads (10.9 KB a connection)
+  working client before: 193043 queries, p50 15µs, p99 20.5µs, max 326.6µs
+  working client with them: 133723 queries, p50 16µs, p99 101.9µs, max 12.7ms
+  one more client after: ERROR 0x45 too many connections (no thread for another: Resource temporarily unavailable (os error 35))
+idle thread n=9000: opened in 622.0ms; HELLO said: 2046 seated, 2454 refused 0x45, 0 failed to connect; half-said HELLOs: 2046 open, 2454 closed by the server after 17 s
+  server before: 6192 KB, 4 threads; with them: 115456 KB, 4096 threads (12.1 KB a connection)
+  working client before: 192193 queries, p50 15µs, p99 21.4µs, max 200.8µs
+  working client with them: 176224 queries, p50 16µs, p99 36.2µs, max 4.3ms
+  one more client after: ERROR 0x45 too many connections (no thread for another: Resource temporarily unavailable (os error 35))
+idle async n=9000: opened in 421.8ms; HELLO said: 4500 seated, 0 refused 0x45, 0 failed to connect; half-said HELLOs: 4500 open, 0 closed by the server after 17 s
+  server before: 6752 KB, 11 threads; with them: 174336 KB, 11 threads (18.6 KB a connection)
+  working client before: 178902 queries, p50 17µs, p99 20.2µs, max 6.8ms
+  working client with them: 169877 queries, p50 17µs, p99 21.8µs, max 4.8ms
+  one more client after: seated
+noread thread idle-timeout=0s: 50 of 50 SELECTs sent before the socket filled
+  working client meanwhile: 318901 queries, p50 15µs, p99 20.0µs, max 11.7ms
+  50 of 50 new clients answered
+  the client that does not read: still open 10.0 s after it stopped reading
+  server: 20432 KB, 5 threads
+noread async idle-timeout=0s: 50 of 50 SELECTs sent before the socket filled
+  working client meanwhile: 293323 queries, p50 17µs, p99 23.1µs, max 2.1ms
+  50 of 50 new clients answered
+  the client that does not read: still open 10.0 s after it stopped reading
+  server: 20352 KB, 11 threads
+noread thread idle-timeout=2s: 50 of 50 SELECTs sent before the socket filled
+  working client meanwhile: 316632 queries, p50 16µs, p99 20.9µs, max 11.1ms
+  50 of 50 new clients answered
+  the client that does not read: closed by the server, looked at 16.0 s after it stopped reading (oakdb: connection from 127.0.0.1:53201: Resource temporarily unavailable (os error 35))
+  server: 17152 KB, 3 threads
+noread async idle-timeout=2s: 50 of 50 SELECTs sent before the socket filled
+  working client meanwhile: 296944 queries, p50 16µs, p99 21.1µs, max 166.8µs
+  50 of 50 new clients answered
+  the client that does not read: closed by the server, looked at 16.0 s after it stopped reading (oakdb: connection from 127.0.0.1:53256: timed out)
+  server: 20496 KB, 11 threads
+bigselect thread round 1: alone: 189123 queries, p50 15µs, p99 22.9µs, max 7.3ms; with the large reader: 181416 queries, p50 16µs, p99 24.8µs, max 12.8ms; large SELECT: 139 reads, p50 23ms
+bigselect thread round 2: alone: 190118 queries, p50 15µs, p99 19.9µs, max 15.4ms; with the large reader: 183262 queries, p50 16µs, p99 24.4µs, max 2.3ms; large SELECT: 139 reads, p50 23ms
+bigselect thread round 3: alone: 191835 queries, p50 15µs, p99 19.6µs, max 131.5µs; with the large reader: 183964 queries, p50 16µs, p99 23.5µs, max 153.1µs; large SELECT: 139 reads, p50 23ms
+bigselect thread round 4: alone: 187794 queries, p50 15µs, p99 21.5µs, max 12.5ms; with the large reader: 184730 queries, p50 16µs, p99 23.3µs, max 104.6µs; large SELECT: 139 reads, p50 23ms
+bigselect thread round 5: alone: 193453 queries, p50 15µs, p99 19.2µs, max 127.8µs; with the large reader: 185182 queries, p50 16µs, p99 23.0µs, max 132.5µs; large SELECT: 140 reads, p50 23ms
+bigselect async round 1: alone: 179150 queries, p50 17µs, p99 26.3µs, max 121.2µs; with the large reader: 9211 queries, p50 63µs, p99 17.0ms, max 18.0ms; large SELECT: 154 reads, p50 21ms
+bigselect async round 2: alone: 179894 queries, p50 17µs, p99 22.9µs, max 148.7µs; with the large reader: 9230 queries, p50 63µs, p99 17.0ms, max 17.5ms; large SELECT: 153 reads, p50 21ms
+bigselect async round 3: alone: 179874 queries, p50 17µs, p99 22.3µs, max 76.3µs; with the large reader: 9585 queries, p50 63µs, p99 17.0ms, max 17.8ms; large SELECT: 153 reads, p50 21ms
+bigselect async round 4: alone: 179429 queries, p50 17µs, p99 22.2µs, max 77.0µs; with the large reader: 9546 queries, p50 63µs, p99 17.1ms, max 17.9ms; large SELECT: 153 reads, p50 21ms
+bigselect async round 5: alone: 179498 queries, p50 17µs, p99 23.1µs, max 88.6µs; with the large reader: 9385 queries, p50 63µs, p99 15.5ms, max 17.9ms; large SELECT: 151 reads, p50 21ms

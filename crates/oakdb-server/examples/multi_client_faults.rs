@@ -46,6 +46,14 @@ fn oakdb_binary() -> PathBuf {
     exe.parent().unwrap().parent().unwrap().join("oakdb")
 }
 
+/// `--io <OAKDB_IO>` when that is set, so the same experiment runs on the
+/// async server (`OAKDB_IO=async`, issue #101); nothing otherwise.
+fn io_args() -> Vec<String> {
+    std::env::var("OAKDB_IO")
+        .map(|io| vec!["--io".to_string(), io])
+        .unwrap_or_default()
+}
+
 /// A pseudo-random number generator, so runs repeat (xorshift64*).
 struct Rng(u64);
 
@@ -67,6 +75,7 @@ fn spawn_server(data: &Path, extra: &[&str]) -> (Child, u16) {
         .args(["serve", "--port", "0", "--data"])
         .arg(data)
         .args(extra)
+        .args(io_args())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

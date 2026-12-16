@@ -23,5 +23,6 @@ libc = "0.2"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
 
 [dev-dependencies]
+oakdb-history = { path = "../oakdb-history" }
 proptest = "1"
 tempfile = "3"
