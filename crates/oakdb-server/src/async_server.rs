@@ -712,17 +712,12 @@ async fn shut<F: Fs>(
 #[cfg(test)]
 mod tests {
     use std::net::TcpStream as StdStream;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::Arc;
     use std::time::Duration;
 
-    use oakdb::fs::sim::SimFs;
-    use oakdb::Db;
-
-    use crate::allow::Allowlist;
     use crate::protocol::{code, read_frame, write_frame, Request, Response, VERSION};
-    use crate::server::tests::PANIC;
-    use crate::server::{Shared, Slot};
+    use crate::server::tests::{shared_for, PANIC};
+    use crate::server::Slot;
 
     /// A statement that reads many rows, so runs off the worker, and that
     /// panics there in a test build.
@@ -747,22 +742,7 @@ mod tests {
     /// Sends `statement`, which panics, inside a transaction, and checks
     /// that the client gets 0x7F and the transaction is rolled back.
     fn a_panic_sends_0x7f_and_rolls_back(statement: &str) {
-        let shared = Arc::new(Shared {
-            db: Arc::new(Db::open_with(SimFs::new(), "/oak").unwrap()),
-            allow: Allowlist::default(),
-            max_connections: 1,
-            active: AtomicUsize::new(0),
-            stop_logged: AtomicBool::new(false),
-            idle_in_transaction: None,
-            idle: None,
-            handshake: None,
-            write: None,
-            long_transaction: None,
-            stop: Arc::default(),
-            grace: Duration::ZERO,
-            closed: AtomicUsize::new(0),
-            rolled_back: AtomicUsize::new(0),
-        });
+        let shared = shared_for(1);
         oakdb_sql::execute(&shared.db, "CREATE TABLE t (id INTEGER PRIMARY KEY)").unwrap();
         let runtime = super::runtime(Some(1)).unwrap();
         let listener = runtime

@@ -141,6 +141,9 @@ impl<H: DbHandle> SessionOn<H> {
         let Command::Run(statement) = &prepared.0 else {
             return true;
         };
+        // No wildcard here on purpose: a statement kind that changes a
+        // table once it exists (ALTER, DROP) must come through this match,
+        // and must then forget that table in `self.tables` (#115).
         let (name, filter) = match statement {
             Statement::Select { table, filter, .. }
             | Statement::Update { table, filter, .. }
