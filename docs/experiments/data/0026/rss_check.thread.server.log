@@ -1,0 +1,249 @@
+### start --io thread at 21:19:15
+oakdb: 127.0.0.1:60281 connected
+oakdb: 127.0.0.1:60281 disconnected
+oakdb: 127.0.0.1:60282 connected
+oakdb: 127.0.0.1:60283 connected
+oakdb: connection from 127.0.0.1:60282: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60282 disconnected
+oakdb: 127.0.0.1:60284 connected
+oakdb: connection from 127.0.0.1:60283: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60283 disconnected
+oakdb: 127.0.0.1:60285 connected
+oakdb: connection from 127.0.0.1:60284: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60284 disconnected
+oakdb: 127.0.0.1:60286 connected
+oakdb: connection from 127.0.0.1:60285: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60285 disconnected
+oakdb: 127.0.0.1:60287 connected
+oakdb: connection from 127.0.0.1:60286: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60286 disconnected
+oakdb: 127.0.0.1:60288 connected
+oakdb: connection from 127.0.0.1:60287: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60287 disconnected
+oakdb: 127.0.0.1:60289 connected
+oakdb: connection from 127.0.0.1:60288: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60288 disconnected
+oakdb: 127.0.0.1:60290 connected
+oakdb: connection from 127.0.0.1:60289: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60289 disconnected
+oakdb: 127.0.0.1:60291 connected
+oakdb: connection from 127.0.0.1:60290: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60290 disconnected
+oakdb: connection from 127.0.0.1:60291: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60291 disconnected
+oakdb: 127.0.0.1:60292 connected
+oakdb: 127.0.0.1:60293 connected
+oakdb: connection from 127.0.0.1:60292: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60292 disconnected
+oakdb: 127.0.0.1:60294 connected
+oakdb: connection from 127.0.0.1:60293: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60293 disconnected
+oakdb: 127.0.0.1:60295 connected
+oakdb: connection from 127.0.0.1:60294: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60294 disconnected
+oakdb: 127.0.0.1:60296 connected
+oakdb: connection from 127.0.0.1:60295: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60295 disconnected
+oakdb: 127.0.0.1:60297 connected
+oakdb: connection from 127.0.0.1:60296: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60296 disconnected
+oakdb: 127.0.0.1:60298 connected
+oakdb: connection from 127.0.0.1:60297: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60297 disconnected
+oakdb: 127.0.0.1:60299 connected
+oakdb: connection from 127.0.0.1:60298: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60298 disconnected
+oakdb: 127.0.0.1:60300 connected
+oakdb: connection from 127.0.0.1:60299: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60299 disconnected
+oakdb: 127.0.0.1:60301 connected
+oakdb: connection from 127.0.0.1:60300: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60300 disconnected
+oakdb: connection from 127.0.0.1:60301: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60301 disconnected
+oakdb: 127.0.0.1:60302 connected
+oakdb: 127.0.0.1:60303 connected
+oakdb: connection from 127.0.0.1:60302: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60302 disconnected
+oakdb: 127.0.0.1:60304 connected
+oakdb: connection from 127.0.0.1:60303: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60303 disconnected
+oakdb: 127.0.0.1:60305 connected
+oakdb: connection from 127.0.0.1:60304: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60304 disconnected
+oakdb: 127.0.0.1:60306 connected
+oakdb: connection from 127.0.0.1:60305: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60305 disconnected
+oakdb: 127.0.0.1:60307 connected
+oakdb: connection from 127.0.0.1:60306: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60306 disconnected
+oakdb: 127.0.0.1:60308 connected
+oakdb: connection from 127.0.0.1:60307: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60307 disconnected
+oakdb: 127.0.0.1:60309 connected
+oakdb: connection from 127.0.0.1:60308: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60308 disconnected
+oakdb: 127.0.0.1:60310 connected
+oakdb: connection from 127.0.0.1:60309: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60309 disconnected
+oakdb: 127.0.0.1:60311 connected
+oakdb: connection from 127.0.0.1:60310: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60310 disconnected
+oakdb: connection from 127.0.0.1:60311: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60311 disconnected
+oakdb: 127.0.0.1:60312 connected
+oakdb: 127.0.0.1:60313 connected
+oakdb: connection from 127.0.0.1:60312: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60312 disconnected
+oakdb: 127.0.0.1:60314 connected
+oakdb: connection from 127.0.0.1:60313: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60313 disconnected
+oakdb: 127.0.0.1:60315 connected
+oakdb: connection from 127.0.0.1:60314: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60314 disconnected
+oakdb: 127.0.0.1:60316 connected
+oakdb: connection from 127.0.0.1:60315: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60315 disconnected
+oakdb: 127.0.0.1:60317 connected
+oakdb: connection from 127.0.0.1:60316: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60316 disconnected
+oakdb: 127.0.0.1:60318 connected
+oakdb: connection from 127.0.0.1:60317: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60317 disconnected
+oakdb: 127.0.0.1:60319 connected
+oakdb: connection from 127.0.0.1:60318: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60318 disconnected
+oakdb: 127.0.0.1:60320 connected
+oakdb: connection from 127.0.0.1:60319: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60319 disconnected
+oakdb: 127.0.0.1:60321 connected
+oakdb: connection from 127.0.0.1:60320: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60320 disconnected
+oakdb: connection from 127.0.0.1:60321: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60321 disconnected
+oakdb: 127.0.0.1:60322 connected
+oakdb: 127.0.0.1:60323 connected
+oakdb: connection from 127.0.0.1:60322: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60322 disconnected
+oakdb: 127.0.0.1:60324 connected
+oakdb: connection from 127.0.0.1:60323: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60323 disconnected
+oakdb: 127.0.0.1:60325 connected
+oakdb: connection from 127.0.0.1:60324: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60324 disconnected
+oakdb: 127.0.0.1:60326 connected
+oakdb: connection from 127.0.0.1:60325: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60325 disconnected
+oakdb: 127.0.0.1:60327 connected
+oakdb: connection from 127.0.0.1:60326: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60326 disconnected
+oakdb: 127.0.0.1:60328 connected
+oakdb: connection from 127.0.0.1:60327: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60327 disconnected
+oakdb: 127.0.0.1:60329 connected
+oakdb: connection from 127.0.0.1:60328: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60328 disconnected
+oakdb: 127.0.0.1:60330 connected
+oakdb: connection from 127.0.0.1:60329: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60329 disconnected
+oakdb: 127.0.0.1:60331 connected
+oakdb: connection from 127.0.0.1:60330: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60330 disconnected
+oakdb: connection from 127.0.0.1:60331: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60331 disconnected
+oakdb: 127.0.0.1:60332 connected
+oakdb: 127.0.0.1:60333 connected
+oakdb: connection from 127.0.0.1:60332: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60332 disconnected
+oakdb: 127.0.0.1:60334 connected
+oakdb: connection from 127.0.0.1:60333: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60333 disconnected
+oakdb: 127.0.0.1:60335 connected
+oakdb: connection from 127.0.0.1:60334: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60334 disconnected
+oakdb: 127.0.0.1:60336 connected
+oakdb: connection from 127.0.0.1:60335: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60335 disconnected
+oakdb: 127.0.0.1:60337 connected
+oakdb: connection from 127.0.0.1:60336: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60336 disconnected
+oakdb: 127.0.0.1:60338 connected
+oakdb: connection from 127.0.0.1:60337: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60337 disconnected
+oakdb: 127.0.0.1:60339 connected
+oakdb: connection from 127.0.0.1:60338: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60338 disconnected
+oakdb: 127.0.0.1:60340 connected
+oakdb: connection from 127.0.0.1:60339: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60339 disconnected
+oakdb: 127.0.0.1:60341 connected
+oakdb: connection from 127.0.0.1:60340: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60340 disconnected
+oakdb: connection from 127.0.0.1:60341: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60341 disconnected
+oakdb: 127.0.0.1:60342 connected
+oakdb: 127.0.0.1:60343 connected
+oakdb: connection from 127.0.0.1:60342: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60342 disconnected
+oakdb: 127.0.0.1:60344 connected
+oakdb: connection from 127.0.0.1:60343: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60343 disconnected
+oakdb: 127.0.0.1:60345 connected
+oakdb: connection from 127.0.0.1:60344: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60344 disconnected
+oakdb: 127.0.0.1:60346 connected
+oakdb: connection from 127.0.0.1:60345: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60345 disconnected
+oakdb: 127.0.0.1:60347 connected
+oakdb: connection from 127.0.0.1:60346: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60346 disconnected
+oakdb: 127.0.0.1:60348 connected
+oakdb: connection from 127.0.0.1:60347: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60347 disconnected
+oakdb: 127.0.0.1:60349 connected
+oakdb: connection from 127.0.0.1:60348: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60348 disconnected
+oakdb: 127.0.0.1:60350 connected
+oakdb: connection from 127.0.0.1:60349: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60349 disconnected
+oakdb: 127.0.0.1:60351 connected
+oakdb: connection from 127.0.0.1:60350: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60350 disconnected
+oakdb: connection from 127.0.0.1:60351: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60351 disconnected
+oakdb: 127.0.0.1:60353 connected
+oakdb: 127.0.0.1:60354 connected
+oakdb: connection from 127.0.0.1:60353: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60353 disconnected
+oakdb: 127.0.0.1:60355 connected
+oakdb: connection from 127.0.0.1:60354: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60354 disconnected
+oakdb: 127.0.0.1:60356 connected
+oakdb: connection from 127.0.0.1:60355: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60355 disconnected
+oakdb: 127.0.0.1:60357 connected
+oakdb: connection from 127.0.0.1:60356: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60356 disconnected
+oakdb: 127.0.0.1:60358 connected
+oakdb: connection from 127.0.0.1:60357: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60357 disconnected
+oakdb: 127.0.0.1:60359 connected
+oakdb: connection from 127.0.0.1:60358: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60358 disconnected
+oakdb: 127.0.0.1:60360 connected
+oakdb: connection from 127.0.0.1:60359: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60359 disconnected
+oakdb: 127.0.0.1:60361 connected
+oakdb: connection from 127.0.0.1:60360: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60360 disconnected
+oakdb: 127.0.0.1:60362 connected
+oakdb: connection from 127.0.0.1:60361: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60361 disconnected
+oakdb: connection from 127.0.0.1:60362: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60362 disconnected
+oakdb: 127.0.0.1:60363 connected
+oakdb: 127.0.0.1:60363 disconnected
+oakdb: SIGTERM received; shutting down (send it again to stop at once)
+oakdb: shutting down: 0 connections, 0 in a transaction; waiting up to 10s for transactions
+oakdb: checkpointed and closed
+oakdb: shut down in 0.0s: 0 connections closed, 0 transactions rolled back

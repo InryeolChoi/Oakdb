@@ -1,0 +1,12 @@
+F2: clients that vanish mid big statement (--async-workers 2, --max-connections 4); server threads 5, RSS 25 MB
+  canary before: open transactions = 1 (1 = the canary itself)
+  big SELECT, RST x20 (754.7 ms): writer to id 7 saw [(7, 0)], UPDATE ('affected', 1), undo ('affected', 1); 0x45 while seats busy 1 (longest wait 7.3 ms); 4 new clients after 0.5 s ['rows', 'rows', 'rows', 'rows']
+  big SELECT, FIN x20 (818.0 ms): writer to id 7 saw [(7, 0)], UPDATE ('affected', 1), undo ('affected', 1); 0x45 while seats busy 0 (longest wait 0.9 ms); 4 new clients after 0.5 s ['rows', 'rows', 'rows', 'rows']
+  BEGIN + big UPDATE, RST mid-UPDATE x20 (835.0 ms): writer to id 7 saw [(7, 0)], UPDATE ('affected', 1), undo ('affected', 1); 0x45 while seats busy 16 (longest wait 34.8 ms); 4 new clients after 0.5 s ['rows', 'rows', 'rows', 'rows']
+  BEGIN + big UPDATE, FIN mid-UPDATE x20 (868.4 ms): writer to id 7 saw [(7, 0)], UPDATE ('affected', 1), undo ('affected', 1); 0x45 while seats busy 23 (longest wait 57.5 ms); 4 new clients after 0.5 s ['rows', 'rows', 'rows', 'rows']
+  BEGIN + big UPDATE answered, then RST x20 (1560.2 ms): writer to id 7 saw [(7, 0)], UPDATE ('affected', 1), undo ('affected', 1); 0x45 while seats busy 0 (longest wait 2.7 ms); 4 new clients after 0.5 s ['rows', 'rows', 'rows', 'rows']
+  canary after: open transactions = 1; alive True; threads 9, RSS 333 MB
+  t.n after all: [0] over 100000 rows (expect [0])
+  11 s later: threads 5 (idle blocking threads leave after 10 s)
+  stop: exit 0 in 35.2 ms; shutting down: 0 connections, 0 in a transaction; waiting up to 10s for transactions | shut down in 0.0s: 0 connections closed, 0 transactions rolled back
+  log lines naming a rollback/panic: 21; first 3: ['oakdb: connection from 127.0.0.1:60069: Broken pipe (os error 32); the open transaction was rolled back and the connection closed', 'oakdb: connection from 127.0.0.1:60070: Broken pipe (os error 32); the open transaction was rolled back and the connection closed', 'oakdb: connection from 127.0.0.1:60071: Broken pipe (os error 32); the open transaction was rolled back and the connection closed']

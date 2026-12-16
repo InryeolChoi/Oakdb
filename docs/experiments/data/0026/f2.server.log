@@ -1,0 +1,385 @@
+### start --io async --async-workers 2 --max-connections 4 --warn-transaction-age 1 at 21:18:25
+oakdb: 127.0.0.1:60014 connected
+oakdb: 127.0.0.1:60014 disconnected
+oakdb: 127.0.0.1:60015 connected
+oakdb: warning: 127.0.0.1:60015 has had a transaction open for 1s; it holds old pages in memory and 0 commits for conflict checks (1 transactions open)
+oakdb: 127.0.0.1:60015 disconnected
+oakdb: 127.0.0.1:60016 connected
+oakdb: 127.0.0.1:60017 connected
+oakdb: 127.0.0.1:60018 connected
+oakdb: 127.0.0.1:60019 connected
+oakdb: connection from 127.0.0.1:60016: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60016 disconnected
+oakdb: 127.0.0.1:60020 connected
+oakdb: connection from 127.0.0.1:60017: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60017 disconnected
+oakdb: connection from 127.0.0.1:60018: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60018 disconnected
+oakdb: 127.0.0.1:60021 connected
+oakdb: 127.0.0.1:60022 connected
+oakdb: refused 127.0.0.1:60023: 4 connections already
+oakdb: connection from 127.0.0.1:60019: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60019 disconnected
+oakdb: connection from 127.0.0.1:60020: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60020 disconnected
+oakdb: 127.0.0.1:60024 connected
+oakdb: 127.0.0.1:60025 connected
+oakdb: connection from 127.0.0.1:60021: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60021 disconnected
+oakdb: connection from 127.0.0.1:60022: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60022 disconnected
+oakdb: 127.0.0.1:60026 connected
+oakdb: connection from 127.0.0.1:60024: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60024 disconnected
+oakdb: 127.0.0.1:60027 connected
+oakdb: connection from 127.0.0.1:60025: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60025 disconnected
+oakdb: connection from 127.0.0.1:60026: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60026 disconnected
+oakdb: 127.0.0.1:60028 connected
+oakdb: connection from 127.0.0.1:60027: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60027 disconnected
+oakdb: 127.0.0.1:60030 connected
+oakdb: connection from 127.0.0.1:60028: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60028 disconnected
+oakdb: 127.0.0.1:60031 connected
+oakdb: 127.0.0.1:60032 connected
+oakdb: connection from 127.0.0.1:60030: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60030 disconnected
+oakdb: 127.0.0.1:60033 connected
+oakdb: connection from 127.0.0.1:60031: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60031 disconnected
+oakdb: connection from 127.0.0.1:60032: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60032 disconnected
+oakdb: 127.0.0.1:60034 connected
+oakdb: connection from 127.0.0.1:60033: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60033 disconnected
+oakdb: connection from 127.0.0.1:60034: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60034 disconnected
+oakdb: 127.0.0.1:60035 connected
+oakdb: 127.0.0.1:60036 connected
+oakdb: 127.0.0.1:60037 connected
+oakdb: connection from 127.0.0.1:60035: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60035 disconnected
+oakdb: connection from 127.0.0.1:60036: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60036 disconnected
+oakdb: 127.0.0.1:60038 connected
+oakdb: connection from 127.0.0.1:60037: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60037 disconnected
+oakdb: 127.0.0.1:60038 disconnected
+oakdb: 127.0.0.1:60039 connected
+oakdb: 127.0.0.1:60039 disconnected
+oakdb: 127.0.0.1:60040 connected
+oakdb: 127.0.0.1:60040 disconnected
+oakdb: 127.0.0.1:60041 connected
+oakdb: 127.0.0.1:60041 disconnected
+oakdb: 127.0.0.1:60042 connected
+oakdb: 127.0.0.1:60042 disconnected
+oakdb: 127.0.0.1:60043 connected
+oakdb: 127.0.0.1:60044 connected
+oakdb: 127.0.0.1:60045 connected
+oakdb: 127.0.0.1:60046 connected
+oakdb: connection from 127.0.0.1:60043: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60043 disconnected
+oakdb: 127.0.0.1:60047 connected
+oakdb: connection from 127.0.0.1:60044: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60044 disconnected
+oakdb: connection from 127.0.0.1:60045: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60045 disconnected
+oakdb: connection from 127.0.0.1:60046: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60046 disconnected
+oakdb: 127.0.0.1:60048 connected
+oakdb: connection from 127.0.0.1:60047: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60047 disconnected
+oakdb: connection from 127.0.0.1:60048: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60048 disconnected
+oakdb: 127.0.0.1:60049 connected
+oakdb: 127.0.0.1:60050 connected
+oakdb: connection from 127.0.0.1:60049: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60049 disconnected
+oakdb: connection from 127.0.0.1:60050: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60050 disconnected
+oakdb: 127.0.0.1:60051 connected
+oakdb: 127.0.0.1:60052 connected
+oakdb: connection from 127.0.0.1:60051: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60051 disconnected
+oakdb: 127.0.0.1:60053 connected
+oakdb: 127.0.0.1:60054 connected
+oakdb: connection from 127.0.0.1:60052: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60052 disconnected
+oakdb: connection from 127.0.0.1:60053: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60053 disconnected
+oakdb: 127.0.0.1:60055 connected
+oakdb: connection from 127.0.0.1:60054: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60054 disconnected
+oakdb: 127.0.0.1:60056 connected
+oakdb: connection from 127.0.0.1:60055: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60055 disconnected
+oakdb: connection from 127.0.0.1:60056: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60056 disconnected
+oakdb: 127.0.0.1:60057 connected
+oakdb: 127.0.0.1:60058 connected
+oakdb: 127.0.0.1:60059 connected
+oakdb: connection from 127.0.0.1:60057: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60057 disconnected
+oakdb: connection from 127.0.0.1:60058: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60058 disconnected
+oakdb: 127.0.0.1:60060 connected
+oakdb: connection from 127.0.0.1:60059: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60059 disconnected
+oakdb: connection from 127.0.0.1:60060: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60060 disconnected
+oakdb: 127.0.0.1:60061 connected
+oakdb: connection from 127.0.0.1:60061: Broken pipe (os error 32)
+oakdb: 127.0.0.1:60061 disconnected
+oakdb: 127.0.0.1:60062 connected
+oakdb: 127.0.0.1:60063 connected
+oakdb: connection from 127.0.0.1:60062: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60062 disconnected
+oakdb: 127.0.0.1:60063 disconnected
+oakdb: 127.0.0.1:60065 connected
+oakdb: 127.0.0.1:60065 disconnected
+oakdb: 127.0.0.1:60066 connected
+oakdb: 127.0.0.1:60066 disconnected
+oakdb: 127.0.0.1:60067 connected
+oakdb: 127.0.0.1:60067 disconnected
+oakdb: 127.0.0.1:60068 connected
+oakdb: 127.0.0.1:60068 disconnected
+oakdb: 127.0.0.1:60069 connected
+oakdb: 127.0.0.1:60070 connected
+oakdb: 127.0.0.1:60071 connected
+oakdb: 127.0.0.1:60072 connected
+oakdb: refused 127.0.0.1:60073: 4 connections already
+oakdb: refused 127.0.0.1:60074: 4 connections already
+oakdb: refused 127.0.0.1:60075: 4 connections already
+oakdb: refused 127.0.0.1:60076: 4 connections already
+oakdb: refused 127.0.0.1:60077: 4 connections already
+oakdb: connection from 127.0.0.1:60069: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60069 disconnected
+oakdb: 127.0.0.1:60078 connected
+oakdb: connection from 127.0.0.1:60070: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60070 disconnected
+oakdb: 127.0.0.1:60079 connected
+oakdb: refused 127.0.0.1:60080: 4 connections already
+oakdb: refused 127.0.0.1:60081: 4 connections already
+oakdb: connection from 127.0.0.1:60071: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60071 disconnected
+oakdb: 127.0.0.1:60082 connected
+oakdb: connection from 127.0.0.1:60072: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60072 disconnected
+oakdb: 127.0.0.1:60083 connected
+oakdb: refused 127.0.0.1:60084: 4 connections already
+oakdb: refused 127.0.0.1:60085: 4 connections already
+oakdb: refused 127.0.0.1:60086: 4 connections already
+oakdb: connection from 127.0.0.1:60078: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60078 disconnected
+oakdb: 127.0.0.1:60087 connected
+oakdb: connection from 127.0.0.1:60079: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60079 disconnected
+oakdb: connection from 127.0.0.1:60082: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60082 disconnected
+oakdb: 127.0.0.1:60088 connected
+oakdb: connection from 127.0.0.1:60083: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60083 disconnected
+oakdb: 127.0.0.1:60089 connected
+oakdb: 127.0.0.1:60090 connected
+oakdb: refused 127.0.0.1:60091: 4 connections already
+oakdb: refused 127.0.0.1:60092: 4 connections already
+oakdb: connection from 127.0.0.1:60087: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60087 disconnected
+oakdb: 127.0.0.1:60093 connected
+oakdb: connection from 127.0.0.1:60088: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60088 disconnected
+oakdb: 127.0.0.1:60094 connected
+oakdb: refused 127.0.0.1:60095: 4 connections already
+oakdb: connection from 127.0.0.1:60089: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60089 disconnected
+oakdb: 127.0.0.1:60096 connected
+oakdb: connection from 127.0.0.1:60090: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60090 disconnected
+oakdb: 127.0.0.1:60097 connected
+oakdb: refused 127.0.0.1:60098: 4 connections already
+oakdb: refused 127.0.0.1:60099: 4 connections already
+oakdb: connection from 127.0.0.1:60093: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60093 disconnected
+oakdb: 127.0.0.1:60100 connected
+oakdb: connection from 127.0.0.1:60094: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60094 disconnected
+oakdb: 127.0.0.1:60101 connected
+oakdb: connection from 127.0.0.1:60096: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60096 disconnected
+oakdb: connection from 127.0.0.1:60097: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60097 disconnected
+oakdb: 127.0.0.1:60102 connected
+oakdb: 127.0.0.1:60103 connected
+oakdb: refused 127.0.0.1:60104: 4 connections already
+oakdb: connection from 127.0.0.1:60100: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60100 disconnected
+oakdb: 127.0.0.1:60105 connected
+oakdb: 127.0.0.1:60105 disconnected
+oakdb: connection from 127.0.0.1:60101: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60101 disconnected
+oakdb: connection from 127.0.0.1:60102: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60102 disconnected
+oakdb: connection from 127.0.0.1:60103: Broken pipe (os error 32); the open transaction was rolled back and the connection closed
+oakdb: 127.0.0.1:60103 disconnected
+oakdb: 127.0.0.1:60106 connected
+oakdb: 127.0.0.1:60106 disconnected
+oakdb: 127.0.0.1:60107 connected
+oakdb: 127.0.0.1:60107 disconnected
+oakdb: 127.0.0.1:60108 connected
+oakdb: 127.0.0.1:60108 disconnected
+oakdb: 127.0.0.1:60109 connected
+oakdb: 127.0.0.1:60109 disconnected
+oakdb: 127.0.0.1:60110 connected
+oakdb: 127.0.0.1:60111 connected
+oakdb: 127.0.0.1:60112 connected
+oakdb: 127.0.0.1:60113 connected
+oakdb: refused 127.0.0.1:60114: 4 connections already
+oakdb: refused 127.0.0.1:60115: 4 connections already
+oakdb: refused 127.0.0.1:60116: 4 connections already
+oakdb: refused 127.0.0.1:60117: 4 connections already
+oakdb: refused 127.0.0.1:60118: 4 connections already
+oakdb: refused 127.0.0.1:60119: 4 connections already
+oakdb: refused 127.0.0.1:60120: 4 connections already
+oakdb: refused 127.0.0.1:60121: 4 connections already
+oakdb: 127.0.0.1:60110 disconnected
+oakdb: 127.0.0.1:60122 connected
+oakdb: 127.0.0.1:60111 disconnected
+oakdb: 127.0.0.1:60112 disconnected
+oakdb: 127.0.0.1:60123 connected
+oakdb: 127.0.0.1:60113 disconnected
+oakdb: 127.0.0.1:60124 connected
+oakdb: 127.0.0.1:60125 connected
+oakdb: refused 127.0.0.1:60126: 4 connections already
+oakdb: refused 127.0.0.1:60127: 4 connections already
+oakdb: refused 127.0.0.1:60128: 4 connections already
+oakdb: 127.0.0.1:60122 disconnected
+oakdb: 127.0.0.1:60129 connected
+oakdb: refused 127.0.0.1:60130: 4 connections already
+oakdb: 127.0.0.1:60123 disconnected
+oakdb: 127.0.0.1:60131 connected
+oakdb: refused 127.0.0.1:60132: 4 connections already
+oakdb: 127.0.0.1:60124 disconnected
+oakdb: 127.0.0.1:60133 connected
+oakdb: 127.0.0.1:60125 disconnected
+oakdb: 127.0.0.1:60135 connected
+oakdb: 127.0.0.1:60129 disconnected
+oakdb: 127.0.0.1:60136 connected
+oakdb: refused 127.0.0.1:60137: 4 connections already
+oakdb: refused 127.0.0.1:60138: 4 connections already
+oakdb: 127.0.0.1:60131 disconnected
+oakdb: 127.0.0.1:60139 connected
+oakdb: refused 127.0.0.1:60140: 4 connections already
+oakdb: 127.0.0.1:60133 disconnected
+oakdb: 127.0.0.1:60141 connected
+oakdb: refused 127.0.0.1:60142: 4 connections already
+oakdb: refused 127.0.0.1:60143: 4 connections already
+oakdb: 127.0.0.1:60135 disconnected
+oakdb: 127.0.0.1:60144 connected
+oakdb: refused 127.0.0.1:60145: 4 connections already
+oakdb: 127.0.0.1:60136 disconnected
+oakdb: 127.0.0.1:60146 connected
+oakdb: refused 127.0.0.1:60147: 4 connections already
+oakdb: 127.0.0.1:60139 disconnected
+oakdb: 127.0.0.1:60148 connected
+oakdb: refused 127.0.0.1:60149: 4 connections already
+oakdb: refused 127.0.0.1:60150: 4 connections already
+oakdb: 127.0.0.1:60141 disconnected
+oakdb: 127.0.0.1:60151 connected
+oakdb: refused 127.0.0.1:60152: 4 connections already
+oakdb: 127.0.0.1:60144 disconnected
+oakdb: 127.0.0.1:60153 connected
+oakdb: 127.0.0.1:60146 disconnected
+oakdb: 127.0.0.1:60154 connected
+oakdb: 127.0.0.1:60154 disconnected
+oakdb: 127.0.0.1:60148 disconnected
+oakdb: 127.0.0.1:60151 disconnected
+oakdb: 127.0.0.1:60153 disconnected
+oakdb: 127.0.0.1:60155 connected
+oakdb: 127.0.0.1:60155 disconnected
+oakdb: 127.0.0.1:60156 connected
+oakdb: 127.0.0.1:60156 disconnected
+oakdb: 127.0.0.1:60157 connected
+oakdb: 127.0.0.1:60157 disconnected
+oakdb: 127.0.0.1:60158 connected
+oakdb: 127.0.0.1:60158 disconnected
+oakdb: 127.0.0.1:60159 connected
+oakdb: connection from 127.0.0.1:60159: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60159 disconnected
+oakdb: 127.0.0.1:60160 connected
+oakdb: connection from 127.0.0.1:60160: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60160 disconnected
+oakdb: 127.0.0.1:60161 connected
+oakdb: connection from 127.0.0.1:60161: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60161 disconnected
+oakdb: 127.0.0.1:60162 connected
+oakdb: connection from 127.0.0.1:60162: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60162 disconnected
+oakdb: 127.0.0.1:60163 connected
+oakdb: connection from 127.0.0.1:60163: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60163 disconnected
+oakdb: 127.0.0.1:60164 connected
+oakdb: connection from 127.0.0.1:60164: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60164 disconnected
+oakdb: 127.0.0.1:60165 connected
+oakdb: connection from 127.0.0.1:60165: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60165 disconnected
+oakdb: 127.0.0.1:60166 connected
+oakdb: connection from 127.0.0.1:60166: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60166 disconnected
+oakdb: 127.0.0.1:60167 connected
+oakdb: connection from 127.0.0.1:60167: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60167 disconnected
+oakdb: 127.0.0.1:60168 connected
+oakdb: connection from 127.0.0.1:60168: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60168 disconnected
+oakdb: 127.0.0.1:60169 connected
+oakdb: connection from 127.0.0.1:60169: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60169 disconnected
+oakdb: 127.0.0.1:60170 connected
+oakdb: connection from 127.0.0.1:60170: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60170 disconnected
+oakdb: 127.0.0.1:60171 connected
+oakdb: connection from 127.0.0.1:60171: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60171 disconnected
+oakdb: 127.0.0.1:60172 connected
+oakdb: connection from 127.0.0.1:60172: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60172 disconnected
+oakdb: 127.0.0.1:60173 connected
+oakdb: connection from 127.0.0.1:60173: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60173 disconnected
+oakdb: 127.0.0.1:60174 connected
+oakdb: connection from 127.0.0.1:60174: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60174 disconnected
+oakdb: 127.0.0.1:60175 connected
+oakdb: connection from 127.0.0.1:60175: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60175 disconnected
+oakdb: 127.0.0.1:60176 connected
+oakdb: connection from 127.0.0.1:60176: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60176 disconnected
+oakdb: 127.0.0.1:60177 connected
+oakdb: connection from 127.0.0.1:60177: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60177 disconnected
+oakdb: 127.0.0.1:60178 connected
+oakdb: connection from 127.0.0.1:60178: Connection reset by peer (os error 54)
+oakdb: 127.0.0.1:60178 disconnected
+oakdb: 127.0.0.1:60179 connected
+oakdb: 127.0.0.1:60179 disconnected
+oakdb: 127.0.0.1:60180 connected
+oakdb: 127.0.0.1:60180 disconnected
+oakdb: 127.0.0.1:60181 connected
+oakdb: 127.0.0.1:60181 disconnected
+oakdb: 127.0.0.1:60182 connected
+oakdb: 127.0.0.1:60182 disconnected
+oakdb: 127.0.0.1:60183 connected
+oakdb: 127.0.0.1:60183 disconnected
+oakdb: 127.0.0.1:60184 connected
+oakdb: warning: 127.0.0.1:60184 has had a transaction open for 1s; it holds old pages in memory and 0 commits for conflict checks (1 transactions open)
+oakdb: 127.0.0.1:60184 disconnected
+oakdb: 127.0.0.1:60185 connected
+oakdb: 127.0.0.1:60185 disconnected
+oakdb: SIGTERM received; shutting down (send it again to stop at once)
+oakdb: shutting down: 0 connections, 0 in a transaction; waiting up to 10s for transactions
+oakdb: checkpointed and closed
+oakdb: shut down in 0.0s: 0 connections closed, 0 transactions rolled back

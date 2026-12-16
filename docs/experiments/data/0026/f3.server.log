@@ -1,0 +1,188 @@
+### start --io async at 21:19:31
+oakdb: 127.0.0.1:60372 connected
+oakdb: 127.0.0.1:60372 disconnected
+oakdb: SIGTERM received; shutting down (send it again to stop at once)
+oakdb: shutting down: 0 connections, 0 in a transaction; waiting up to 10s for transactions
+oakdb: checkpointed and closed
+oakdb: shut down in 0.0s: 0 connections closed, 0 transactions rolled back
+### start --io async --async-workers 2 at 21:19:32
+oakdb: 127.0.0.1:60374 connected
+oakdb: 127.0.0.1:60375 connected
+oakdb: 127.0.0.1:60375 disconnected
+oakdb: 127.0.0.1:60374 disconnected
+oakdb: SIGTERM received; shutting down (send it again to stop at once)
+oakdb: shutting down: 0 connections, 0 in a transaction; waiting up to 10s for transactions
+oakdb: checkpointed and closed
+oakdb: shut down in 0.0s: 0 connections closed, 0 transactions rolled back
+### start --io async --async-workers 2 at 21:19:40
+oakdb: 127.0.0.1:60383 connected
+oakdb: 127.0.0.1:60384 connected
+oakdb: 127.0.0.1:60385 connected
+oakdb: 127.0.0.1:60386 connected
+oakdb: 127.0.0.1:60387 connected
+oakdb: 127.0.0.1:60388 connected
+oakdb: 127.0.0.1:60383 disconnected
+oakdb: 127.0.0.1:60384 disconnected
+oakdb: 127.0.0.1:60386 disconnected
+oakdb: 127.0.0.1:60388 disconnected
+oakdb: 127.0.0.1:60385 disconnected
+oakdb: 127.0.0.1:60387 disconnected
+oakdb: SIGTERM received; shutting down (send it again to stop at once)
+oakdb: shutting down: 0 connections, 0 in a transaction; waiting up to 10s for transactions
+oakdb: checkpointed and closed
+oakdb: shut down in 0.0s: 0 connections closed, 0 transactions rolled back
+### start --io async --async-workers 2 at 21:19:49
+oakdb: 127.0.0.1:60390 connected
+oakdb: 127.0.0.1:60391 connected
+oakdb: 127.0.0.1:60392 connected
+oakdb: 127.0.0.1:60393 connected
+oakdb: 127.0.0.1:60394 connected
+oakdb: 127.0.0.1:60395 connected
+oakdb: 127.0.0.1:60397 connected
+oakdb: 127.0.0.1:60396 connected
+oakdb: 127.0.0.1:60398 connected
+oakdb: 127.0.0.1:60399 connected
+oakdb: 127.0.0.1:60400 connected
+oakdb: 127.0.0.1:60401 connected
+oakdb: 127.0.0.1:60402 connected
+oakdb: 127.0.0.1:60403 connected
+oakdb: 127.0.0.1:60404 connected
+oakdb: 127.0.0.1:60405 connected
+oakdb: 127.0.0.1:60406 connected
+oakdb: 127.0.0.1:60407 connected
+oakdb: 127.0.0.1:60395 disconnected
+oakdb: 127.0.0.1:60391 disconnected
+oakdb: 127.0.0.1:60400 disconnected
+oakdb: 127.0.0.1:60403 disconnected
+oakdb: 127.0.0.1:60390 disconnected
+oakdb: 127.0.0.1:60401 disconnected
+oakdb: 127.0.0.1:60392 disconnected
+oakdb: 127.0.0.1:60404 disconnected
+oakdb: 127.0.0.1:60402 disconnected
+oakdb: 127.0.0.1:60398 disconnected
+oakdb: 127.0.0.1:60396 disconnected
+oakdb: 127.0.0.1:60397 disconnected
+oakdb: 127.0.0.1:60407 disconnected
+oakdb: 127.0.0.1:60406 disconnected
+oakdb: 127.0.0.1:60399 disconnected
+oakdb: 127.0.0.1:60394 disconnected
+oakdb: 127.0.0.1:60405 disconnected
+oakdb: 127.0.0.1:60393 disconnected
+oakdb: SIGTERM received; shutting down (send it again to stop at once)
+oakdb: shutting down: 0 connections, 0 in a transaction; waiting up to 10s for transactions
+oakdb: checkpointed and closed
+oakdb: shut down in 0.0s: 0 connections closed, 0 transactions rolled back
+### start --io async --async-workers 2 at 21:19:58
+oakdb: 127.0.0.1:60411 connected
+oakdb: 127.0.0.1:60412 connected
+oakdb: 127.0.0.1:60413 connected
+oakdb: 127.0.0.1:60414 connected
+oakdb: 127.0.0.1:60415 connected
+oakdb: 127.0.0.1:60416 connected
+oakdb: 127.0.0.1:60417 connected
+oakdb: 127.0.0.1:60418 connected
+oakdb: 127.0.0.1:60419 connected
+oakdb: 127.0.0.1:60420 connected
+oakdb: 127.0.0.1:60421 connected
+oakdb: 127.0.0.1:60422 connected
+oakdb: 127.0.0.1:60423 connected
+oakdb: 127.0.0.1:60424 connected
+oakdb: 127.0.0.1:60425 connected
+oakdb: 127.0.0.1:60426 connected
+oakdb: 127.0.0.1:60427 connected
+oakdb: 127.0.0.1:60428 connected
+oakdb: 127.0.0.1:60429 connected
+oakdb: 127.0.0.1:60430 connected
+oakdb: 127.0.0.1:60431 connected
+oakdb: 127.0.0.1:60432 connected
+oakdb: 127.0.0.1:60433 connected
+oakdb: 127.0.0.1:60434 connected
+oakdb: 127.0.0.1:60435 connected
+oakdb: 127.0.0.1:60436 connected
+oakdb: 127.0.0.1:60437 connected
+oakdb: 127.0.0.1:60438 connected
+oakdb: 127.0.0.1:60439 connected
+oakdb: 127.0.0.1:60440 connected
+oakdb: 127.0.0.1:60441 connected
+oakdb: 127.0.0.1:60442 connected
+oakdb: 127.0.0.1:60443 connected
+oakdb: 127.0.0.1:60444 connected
+oakdb: 127.0.0.1:60411 disconnected
+oakdb: 127.0.0.1:60417 disconnected
+oakdb: 127.0.0.1:60432 disconnected
+oakdb: 127.0.0.1:60422 disconnected
+oakdb: 127.0.0.1:60435 disconnected
+oakdb: 127.0.0.1:60419 disconnected
+oakdb: 127.0.0.1:60426 disconnected
+oakdb: 127.0.0.1:60431 disconnected
+oakdb: 127.0.0.1:60428 disconnected
+oakdb: 127.0.0.1:60438 disconnected
+oakdb: 127.0.0.1:60442 disconnected
+oakdb: 127.0.0.1:60444 disconnected
+oakdb: 127.0.0.1:60415 disconnected
+oakdb: 127.0.0.1:60443 disconnected
+oakdb: 127.0.0.1:60430 disconnected
+oakdb: 127.0.0.1:60413 disconnected
+oakdb: 127.0.0.1:60416 disconnected
+oakdb: 127.0.0.1:60414 disconnected
+oakdb: 127.0.0.1:60441 disconnected
+oakdb: 127.0.0.1:60440 disconnected
+oakdb: 127.0.0.1:60423 disconnected
+oakdb: 127.0.0.1:60418 disconnected
+oakdb: 127.0.0.1:60429 disconnected
+oakdb: 127.0.0.1:60421 disconnected
+oakdb: 127.0.0.1:60424 disconnected
+oakdb: 127.0.0.1:60427 disconnected
+oakdb: 127.0.0.1:60434 disconnected
+oakdb: 127.0.0.1:60433 disconnected
+oakdb: 127.0.0.1:60437 disconnected
+oakdb: 127.0.0.1:60425 disconnected
+oakdb: 127.0.0.1:60436 disconnected
+oakdb: 127.0.0.1:60412 disconnected
+oakdb: 127.0.0.1:60420 disconnected
+oakdb: 127.0.0.1:60439 disconnected
+oakdb: SIGTERM received; shutting down (send it again to stop at once)
+oakdb: shutting down: 0 connections, 0 in a transaction; waiting up to 10s for transactions
+oakdb: checkpointed and closed
+oakdb: shut down in 0.0s: 0 connections closed, 0 transactions rolled back
+### start --io thread at 21:20:07
+oakdb: 127.0.0.1:60448 connected
+oakdb: 127.0.0.1:60449 connected
+oakdb: 127.0.0.1:60450 connected
+oakdb: 127.0.0.1:60451 connected
+oakdb: 127.0.0.1:60452 connected
+oakdb: 127.0.0.1:60453 connected
+oakdb: 127.0.0.1:60454 connected
+oakdb: 127.0.0.1:60455 connected
+oakdb: 127.0.0.1:60456 connected
+oakdb: 127.0.0.1:60457 connected
+oakdb: 127.0.0.1:60458 connected
+oakdb: 127.0.0.1:60459 connected
+oakdb: 127.0.0.1:60460 connected
+oakdb: 127.0.0.1:60461 connected
+oakdb: 127.0.0.1:60462 connected
+oakdb: 127.0.0.1:60463 connected
+oakdb: 127.0.0.1:60464 connected
+oakdb: 127.0.0.1:60465 connected
+oakdb: 127.0.0.1:60452 disconnected
+oakdb: 127.0.0.1:60450 disconnected
+oakdb: 127.0.0.1:60460 disconnected
+oakdb: 127.0.0.1:60459 disconnected
+oakdb: 127.0.0.1:60464 disconnected
+oakdb: 127.0.0.1:60461 disconnected
+oakdb: 127.0.0.1:60465 disconnected
+oakdb: 127.0.0.1:60454 disconnected
+oakdb: 127.0.0.1:60455 disconnected
+oakdb: 127.0.0.1:60462 disconnected
+oakdb: 127.0.0.1:60463 disconnected
+oakdb: 127.0.0.1:60456 disconnected
+oakdb: 127.0.0.1:60448 disconnected
+oakdb: 127.0.0.1:60458 disconnected
+oakdb: 127.0.0.1:60451 disconnected
+oakdb: 127.0.0.1:60457 disconnected
+oakdb: 127.0.0.1:60449 disconnected
+oakdb: 127.0.0.1:60453 disconnected
+oakdb: SIGTERM received; shutting down (send it again to stop at once)
+oakdb: shutting down: 0 connections, 0 in a transaction; waiting up to 10s for transactions
+oakdb: checkpointed and closed
+oakdb: shut down in 0.0s: 0 connections closed, 0 transactions rolled back

@@ -8,9 +8,11 @@ use std::task::{Context, Poll};
 use oakdb::fs::StdFs;
 use oakdb::{CommitTicket, Db, DbHandle, TxnOn};
 
+use std::ops::Bound;
+
 use crate::error::TransactionError;
-use crate::executor;
-use crate::parser::{self, Command};
+use crate::parser::{self, Command, Statement};
+use crate::{catalog, executor, planner};
 use crate::{Output, SqlError};
 
 /// Runs SQL statements one after another, and keeps a transaction open
@@ -86,14 +88,75 @@ impl<H: DbHandle> SessionOn<H> {
     /// is out of the transaction, whatever the answer. Dropping the
     /// [`Pending`] does not take the commit back.
     pub fn start(&mut self, sql: &str) -> Pending {
-        match self.run(sql) {
+        match self.prepare(sql) {
+            Ok(prepared) => self.start_prepared(prepared),
+            Err(e) => Pending::done(Err(e)),
+        }
+    }
+
+    /// Parses `sql` without running it, so the caller can look at it with
+    /// [`SessionOn::touches_one_key`] and then run it, on this thread or
+    /// another, with [`SessionOn::start_prepared`] (issue #108).
+    pub fn prepare(&self, sql: &str) -> Result<Prepared, SqlError> {
+        Ok(Prepared(parser::parse_command(sql)?))
+    }
+
+    /// Runs a statement [`SessionOn::prepare`] parsed, as
+    /// [`SessionOn::start`] runs its text.
+    pub fn start_prepared(&mut self, prepared: Prepared) -> Pending {
+        match self.run(prepared.0) {
             Ok(pending) => pending,
             Err(e) => Pending::done(Err(e)),
         }
     }
 
-    fn run(&mut self, sql: &str) -> Result<Pending, SqlError> {
-        Ok(match parser::parse_command(sql)? {
+    /// Whether `prepared` reads or writes one key of a table at most, told
+    /// from its plan before it runs (issue #108, design 0034 Q2): a
+    /// SELECT, UPDATE or DELETE whose WHERE pins the primary key to one
+    /// value, an INSERT, CREATE TABLE or a transaction command. A SELECT,
+    /// UPDATE or DELETE that may go over a range of rows, or all of them,
+    /// does not. The async server runs the first kind on its worker and
+    /// the rest on a thread of their own.
+    ///
+    /// A statement that will fail at once (no such table or column) counts
+    /// as touching one key: it costs no more than one that does. The plan
+    /// reads the open transaction's catalog, or, outside one, the one
+    /// committed now.
+    pub fn touches_one_key(&self, prepared: &Prepared) -> bool {
+        let Command::Run(statement) = &prepared.0 else {
+            return true;
+        };
+        let (table, filter) = match statement {
+            Statement::Select { table, filter, .. }
+            | Statement::Update { table, filter, .. }
+            | Statement::Delete { table, filter } => (table, filter),
+            Statement::CreateTable { .. } | Statement::Insert { .. } => return true,
+        };
+        let fresh;
+        let txn = match &self.txn {
+            Some(txn) => txn,
+            None => {
+                fresh = TxnOn::begin(self.db.clone());
+                &fresh
+            }
+        };
+        let Ok(table) = catalog::get(txn, table) else {
+            return true;
+        };
+        let Some(filter) = filter else {
+            return false;
+        };
+        match planner::plan(&table, Some(filter.clone())) {
+            Ok(plan) => matches!(
+                &plan.range,
+                (Bound::Included(from), Bound::Included(to)) if from == to
+            ),
+            Err(_) => true,
+        }
+    }
+
+    fn run(&mut self, command: Command) -> Result<Pending, SqlError> {
+        Ok(match command {
             Command::Begin => {
                 if self.txn.is_some() {
                     return Err(SqlError::Transaction(TransactionError::AlreadyBegun));
@@ -157,6 +220,11 @@ enum Ends {
     /// A statement that ran on its own: [`SqlError::Engine`].
     Statement,
 }
+
+/// A statement or transaction command parsed and not yet run: see
+/// [`SessionOn::prepare`].
+#[derive(Debug)]
+pub struct Prepared(Command);
 
 /// The answer to a statement from [`SessionOn::start`], which may still
 /// be waiting for its commit: [`Pending::wait`] for it, or `.await` it.
