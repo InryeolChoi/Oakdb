@@ -403,6 +403,27 @@ fn a_table_that_does_not_exist_is_an_error() {
     ));
 }
 
+/// A name too long to be a catalog key names no table, as a too-long key
+/// finds no row (design 0019 Q5): no such table, not the engine's key
+/// limit (issue #117 Q3).
+#[test]
+fn a_table_name_too_long_to_store_is_no_such_table() {
+    let db = with_users();
+    let long = "x".repeat(oakdb::MAX_KEY_LEN + 1);
+    for sql in [
+        format!("SELECT * FROM {long}"),
+        format!("INSERT INTO {long} VALUES (1)"),
+        format!("UPDATE {long} SET id = 1"),
+        format!("DELETE FROM {long}"),
+    ] {
+        let e = fail(&db, &sql);
+        assert!(
+            matches!(&e, SqlError::NoSuchTable(name) if *name == long),
+            "{e:?}"
+        );
+    }
+}
+
 #[test]
 fn a_column_that_does_not_exist_is_an_error() {
     let db = with_users();

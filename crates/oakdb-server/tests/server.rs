@@ -330,6 +330,31 @@ fn a_result_over_the_frame_limit_is_an_error_and_the_connection_goes_on() {
     );
 }
 
+/// An error that names what the client wrote, here a column name of almost
+/// 16 MiB, keeps its own code: the message is cut to fit a frame, instead
+/// of the frame failing and `0x44` coming in its place (issue #117 N7).
+#[test]
+fn an_error_echoing_a_huge_name_keeps_its_code() {
+    let db = Db::open_with(SimFs::new(), "/db").unwrap();
+    execute(&db, "CREATE TABLE t (id INTEGER PRIMARY KEY)").unwrap();
+    let mut client = connect(start(db, config()));
+    // The longest name the query frame holds: the frame's command byte and
+    // `SELECT ` and ` FROM t` around it.
+    let name = "c".repeat(MAX_FRAME_LEN as usize - 1 - 14);
+    match client.query(&format!("SELECT {name} FROM t")) {
+        Err(ClientError::Server { code, message }) => {
+            let head: String = message.chars().take(80).collect();
+            assert_eq!(code, code::NO_SUCH_COLUMN, "{head}");
+            assert!(message.starts_with("no such column: t.ccc"), "{head}");
+            // Cut to 4 KiB, ending in `…` (docs/protocol.md, section 6).
+            assert!(message.ends_with('…'), "{head}");
+            assert!(message.len() <= 4096 + '…'.len_utf8(), "{}", message.len());
+        }
+        other => panic!("expected an error from the server, got {other:?}"),
+    }
+    client.query("SELECT id FROM t").unwrap();
+}
+
 #[test]
 fn several_clients_write_at_the_same_time() {
     let dir = tempfile::tempdir().unwrap();
