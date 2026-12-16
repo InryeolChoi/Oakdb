@@ -2,9 +2,12 @@
 //! engine under keys that start with [`CATALOG_PREFIX`] (design 0017,
 //! sections 1 and 2-3).
 //!
-//! It is read from the engine at every statement, inside the statement's
-//! transaction, rather than cached: a cache would need rules for when it
-//! goes stale once statements can share a transaction (#35).
+//! A statement reads it from the engine every time, inside the statement's
+//! transaction, rather than from a cache: a cache would need rules for
+//! when it goes stale once statements can share a transaction (#35). The
+//! one copy kept is a session's hint for where a statement runs
+//! (`SessionOn::touches_one_key`, #115): committed tables, which never
+//! change, and never used to run the statement itself.
 
 use oakdb::{DbHandle, TxnOn};
 

@@ -142,8 +142,12 @@ impl<H: DbHandle> SessionOn<H> {
             return true;
         };
         // No wildcard here on purpose: a statement kind that changes a
-        // table once it exists (ALTER, DROP) must come through this match,
-        // and must then forget that table in `self.tables` (#115).
+        // table once it exists (ALTER, DROP) must come through this match
+        // (#115). Forgetting the table in this session's `self.tables` is
+        // then not enough: every other session keeps its own copy. Such a
+        // statement must make every session's copies go, for instance with
+        // a catalog generation number in the engine that it bumps, and
+        // that a session compares before trusting `self.tables` (#117 Q1).
         let (name, filter) = match statement {
             Statement::Select { table, filter, .. }
             | Statement::Update { table, filter, .. }
