@@ -151,9 +151,15 @@ pub(crate) fn decode(name: &str, bytes: &[u8]) -> Result<Table, SqlError> {
     })
 }
 
-/// Table `name`, if it exists.
+/// Table `name`, if it exists. A name too long for its key names no table
+/// (design 0019 Q5, issue #117 Q3): no table could have been stored under
+/// it, so it is "no such table", not the engine's key limit.
 pub(crate) fn find<H: DbHandle>(txn: &TxnOn<H>, name: &str) -> Result<Option<Table>, SqlError> {
-    match txn.get(&table_key(name))? {
+    let key = table_key(name);
+    if key.len() > oakdb::MAX_KEY_LEN {
+        return Ok(None);
+    }
+    match txn.get(&key)? {
         None => Ok(None),
         Some(bytes) => decode(name, &bytes).map(Some),
     }
