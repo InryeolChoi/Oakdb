@@ -7,13 +7,15 @@
 //!     [--workload n1..n5] [--clients 1] [--mode closed|open|connect|idle] \
 //!     [--rate <req/s>] [--hold <s>] [--warmup 1] [--window 5] \
 //!     [--preload 10000] [--hot 16] [--extra 0] [--seed 1] \
-//!     [--driver threads|async] [--workers <n>] [--idle-in-transaction 0]
+//!     [--driver threads|async] [--workers <n>] [--idle-in-transaction 0] \
+//!     [--big 0]
 //! ```
 //!
 //! `--preload` and `--hot` must be what the server put in. `--driver async`
 //! runs the clients as tasks on `--workers` threads (one per core if left
 //! out), for more clients than a process can have threads (issue #66): the
-//! closed loop and idle clients only.
+//! closed loop and idle clients only. `--big` adds that many clients that
+//! read the whole table over and over, counted apart (W4, issue #96).
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -76,6 +78,7 @@ fn parse() -> Result<LoadConfig, String> {
             "--hot" => config.hot = count(&value)?,
             "--extra" => config.extra_clients = count(&value)?,
             "--idle-in-transaction" => config.idle_in_transaction = count(&value)?,
+            "--big" => config.big_readers = count(&value)?,
             "--seed" => config.seed = value.parse().map_err(|e| format!("{value}: {e}"))?,
             _ => return Err(format!("unknown argument {flag}")),
         }

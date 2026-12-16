@@ -21,6 +21,11 @@ Loads (design 0030 Q10):
   w2  autocommit INSERTs (`n1`): the commit thread and the disk decide
   w3  idle clients, half of them inside a transaction they began: the
       server's memory per connection
+  w4bK  w1's point readers and K more clients reading the whole table
+      over and over (issue #96, design 0033 Q1): how long the point reads
+      wait behind the big ones (H6). The big readers are counted apart
+      (`big_` fields). Measure it with AB_PRELOAD=100000, with w1 in the
+      same run as the baseline.
 
 Rounds are 5 s of warm-up and 30 s counted (design 0030 Q10). Around each
 round the server's CPU time and context switches are read before the
@@ -58,6 +63,15 @@ CLIENTS = [int(c) for c in os.environ.get("AB_CLIENTS", "1,16,64,512,2000,10000"
 IDLE = [0] + CLIENTS
 LOADS = os.environ.get("AB_LOADS", "w1,w2,w3").split(",")
 WORKLOAD = {"w1": "n2", "w2": "n1"}
+
+
+def big(load):
+    """How many big readers a load has: K of w4bK, none for the others."""
+    return int(load[3:]) if load.startswith("w4b") else 0
+
+
+def workload(load):
+    return "n2" if big(load) else WORKLOAD.get(load, "n1")
 WARMUP = os.environ.get("AB_WARMUP", "5")
 WINDOW = os.environ.get("AB_WINDOW", "30")
 WORKERS = str(os.cpu_count() or 1)
@@ -78,7 +92,8 @@ FIELDS = ["kind", "ts", "round", "slot", "server", "load", "workload", "clients"
           "engine_commits", "batches", "wal_syncs", "largest_batch", "server_cpu_us",
           "server_cpu_run_us", "server_csw_run", "idle_in_transaction", "workers",
           "server_rss_kb", "server_rss_kb_mid", "server_threads_mid", "connections_mid",
-          "time_wait_before", "load1", "failed", "hist"]
+          "time_wait_before", "load1", "big", "big_commits", "big_total", "big_per_second", "big_p50_us",
+          "big_p99_us", "big_rows", "preload", "failed", "hist", "big_hist"]
 
 
 def time_wait():
@@ -106,9 +121,10 @@ def once(server_kind, load, clients, seed):
     every client connected (halfway through the window, or once the server
     counts them all for idle clients), the server's memory and threads are
     read."""
-    workload = WORKLOAD.get(load, "n1")
+    wl = workload(load)
     wall, mono = time.time(), time.monotonic()
-    row = {"ts": time.strftime("%H:%M:%S"), "server": server_kind, "load": load, "workload": workload, "clients": clients,
+    row = {"ts": time.strftime("%H:%M:%S"), "server": server_kind, "load": load, "workload": wl, "clients": clients,
+           "preload": PRELOAD,
            "time_wait_before": time_wait()}
     with tempfile.TemporaryDirectory(prefix="ab-") as d:
         server = subprocess.Popen(
@@ -127,7 +143,7 @@ def once(server_kind, load, clients, seed):
                            server_threads_mid=bn.threads(server.pid),
                            connections_mid=stats.get("connections", "0"))
             else:
-                args = [os.path.join(bn.BIN, "net_load"), "--port", port, "--workload", workload,
+                args = [os.path.join(bn.BIN, "net_load"), "--port", port, "--workload", wl,
                         "--clients", str(clients), "--warmup", WARMUP, "--preload", PRELOAD, "--hot",
                         HOT, "--seed", str(seed), "--driver", "async", "--workers", WORKERS]
                 if load == "w3":
@@ -135,7 +151,7 @@ def once(server_kind, load, clients, seed):
                     args += ["--mode", "idle", "--hold", str(HOLD), "--window", "0",
                              "--idle-in-transaction", str(clients // 2)]
                 else:
-                    args += ["--window", WINDOW]
+                    args += ["--window", WINDOW, "--big", str(big(load))]
                 lg = subprocess.Popen(args, stdout=subprocess.PIPE, text=True)
                 started = time.monotonic()
                 if load == "w3":
@@ -283,7 +299,7 @@ def smoke():
     global WARMUP, WINDOW, HOLD, PRELOAD
     WARMUP, WINDOW, HOLD, PRELOAD = "0.1", "0.3", 0.3, "200"
     bn.build()
-    for load in LOADS:
+    for load in LOADS + ["w4b2"]:
         for server_kind in SERVERS:
             row = once(server_kind, load, 4, seed=1)
             assert not row.get("failed"), row
@@ -293,6 +309,9 @@ def smoke():
             else:
                 assert int(row["commits"]) > 0, row
                 assert row["errors"] == "0" and row["connect_failures"] == "0", row
+            if big(load):
+                assert int(row["big_commits"]) > 0, row
+                assert int(row["big_rows"]) == int(row["big_total"]) * int(PRELOAD), row
             print(f"smoke {load} {server_kind}: ok", flush=True)
 
 
@@ -409,6 +428,27 @@ def mean_batch(rows):
         print(f"| {clients} | {cell[0]} | {cell[1]} |")
 
 
+def held(rows):
+    """H6 (design 0033 Q2): how much the point reads slow down next to big
+    readers, on each server: the median p99 of w4bK over that of w1 with
+    the same clients in the same run."""
+    loads = sorted({r["load"] for r in rows if big(r["load"])}, key=big)
+    if not loads or not any(r["load"] == "w1" for r in rows):
+        return
+    print("\n### w4 point reads' p99 over w1's (same clients, same run)\n")
+    print("| clients | big readers | threads | async |")
+    print("|---|---|---|---|")
+    for clients in sorted({int(r["clients"]) for r in rows if big(r["load"])}):
+        for load in loads:
+            cell = []
+            for s in SERVERS:
+                base = values(rows, s, "w1", clients, "p99_us")
+                xs = values(rows, s, load, clients, "p99_us")
+                cell.append(f"{statistics.median(xs) / statistics.median(base):.2f}×"
+                            if xs and base else "–")
+            print(f"| {clients} | {big(load)} | {cell[0]} | {cell[1]} |")
+
+
 def failures(rows):
     print("\n### rounds with refused clients or failures\n")
     print("| load | clients | server | rounds | connect_failures (median) | failed |")
@@ -438,6 +478,13 @@ def report(paths):
         mean_batch(rows)
     if any(r["load"] == "w3" for r in rows):
         per_connection(rows)
+    for load in sorted({r["load"] for r in rows if big(r["load"])}, key=big):
+        compare(rows, load, "p99_us", us)
+        compare(rows, load, "p50_us", us)
+        compare(rows, load, "per_second", per_s)
+        compare(rows, load, "big_per_second", lambda x: f"{x:.1f}")
+        compare(rows, load, "big_p50_us", us)
+    held(rows)
     failures(rows)
 
 
