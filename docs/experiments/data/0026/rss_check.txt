@@ -1,0 +1,6 @@
+async  abandoned txns, RSS MB after each 10: 25 126 172 153 198 244 290 327 359
+async  committed big UPDATEs, RSS MB after each 10: 189 234 280 261
+async  stop: (0, 0.04430691618472338)
+thread abandoned txns, RSS MB after each 10: 26 125 171 217 263 309 355 369 369
+thread committed big UPDATEs, RSS MB after each 10: 189 235 281 327
+thread stop: (0, 0.03465520893223584)
