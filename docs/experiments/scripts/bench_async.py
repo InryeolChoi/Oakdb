@@ -44,6 +44,30 @@ marked failed, since its clocks stopped (first run, 2026-12-12).
 
 Rounds of 2 000 clients or more wait until the TIME_WAIT sockets they
 left are mostly gone, so the next round finds free ephemeral ports.
+
+The tail-latency investigation (issue #95, design 0037) adds:
+  - more than two sides, run in turns (order reversed every other
+    round); each is compared with the first, and A/A is every side's
+    even rounds against its odd ones, as two sides always had it;
+  - options after a side, split by `;` (no commas):
+      AB_SIDES="base=target/release:async,lg2=target/release:async;load_workers=2"
+    load_workers=N   the load generator's worker threads (default: cores)
+    server_workers=N the async server's worker threads (default: cores)
+    load_bg=1        the load generator under `taskpolicy -b` (macOS:
+                     pushed toward the efficiency cores)
+    env=KEY=VALUE    a variable for the server, as many as needed
+                     (the hidden OAKDB_TOKIO_* knobs, design 0037 Q5)
+  - before each round, a wait until the load average is under
+    AB_MAX_LOAD (3) and TIME_WAIT under AB_MAX_TIME_WAIT (2 000), for
+    at most 10 minutes (else the round is marked failed);
+  - columns for how evenly the clients were served (client_p1,
+    client_p50, thread_min, thread_max, client_hist), the server's
+    involuntary context switches, the load generator's context switches,
+    the side's options and the power source; and the scheduler's view
+    of both processes: time ready but waiting for a core (`runnable`),
+    and, on macOS, CPU time on performance cores (`pcore`) over all CPU
+    time from the same source (`rcpu`). macOS's `nivcsw` is all switches
+    less BSD-layer sleeps, so not "involuntary" there: read `runnable`.
 """
 
 import csv
@@ -63,27 +87,41 @@ import bench_network as bn  # noqa: E402
 # sets them, to set one build's async server against another's (issue
 # #108, design 0034 Q5); the default is ticket 28's threads against async.
 def parse_sides(text):
-    """AB_SIDES as {name: (build path, server kind)}: two sides or none."""
+    """AB_SIDES as {name: (build path, server kind, options)}: two sides or
+    more, or none. Options follow the kind, split by `;` (design 0037)."""
     sides = {}
     for side in filter(None, text.split(",")):
-        name, sep, rest = side.partition("=")
+        head, *opts = side.split(";")
+        name, sep, rest = head.partition("=")
         path, sep2, kind = rest.rpartition(":")
         if not (name and sep and sep2 and path and kind in ("threads", "async")):
-            sys.exit(f"AB_SIDES: {side!r} is not name=path:threads|async")
-        sides[name] = (path, kind)
-    if len(sides) not in (0, 2):
-        sys.exit(f"AB_SIDES names {len(sides)} sides; an A/B needs two")
+            sys.exit(f"AB_SIDES: {side!r} is not name=path:threads|async[;option...]")
+        options = {"env": {}}
+        for opt in opts:
+            key, eq, value = opt.partition("=")
+            if key == "env" and "=" in value:
+                k, _, v = value.partition("=")
+                options["env"][k] = v
+            elif key in ("load_workers", "server_workers") and value.isdigit() and int(value) > 0:
+                options[key] = value
+            elif key == "load_bg" and value in ("0", "1"):
+                options[key] = value == "1"
+            else:
+                sys.exit(f"AB_SIDES: {side!r}: unknown option {opt!r}")
+        sides[name] = (path, kind, options)
+    if len(sides) == 1:
+        sys.exit("AB_SIDES names 1 side; an A/B needs two or more")
     return sides
 
 
 SIDES = parse_sides(os.environ.get("AB_SIDES", ""))
 SERVERS = list(SIDES) or ["threads", "async"]
-A, B = SERVERS
+A, B = SERVERS[:2]
 
 
 def server_bin(side):
-    """The build a side's server runs from, and its kind."""
-    return SIDES.get(side, (bn.BIN, side))
+    """The build a side's server runs from, its kind and its options."""
+    return SIDES.get(side, (bn.BIN, side, {"env": {}}))
 CLIENTS = [int(c) for c in os.environ.get("AB_CLIENTS", "1,16,64,512,2000,10000").split(",")]
 IDLE = [0] + CLIENTS
 LOADS = os.environ.get("AB_LOADS", "w1,w2,w3").split(",")
@@ -118,7 +156,36 @@ FIELDS = ["kind", "ts", "round", "slot", "server", "load", "workload", "clients"
           "server_cpu_run_us", "server_csw_run", "idle_in_transaction", "workers",
           "server_rss_kb", "server_rss_kb_mid", "server_threads_mid", "connections_mid",
           "time_wait_before", "load1", "big", "big_commits", "big_total", "big_per_second", "big_p50_us",
-          "big_p99_us", "big_rows", "preload", "failed", "hist", "big_hist"]
+          "big_p99_us", "big_rows", "preload", "failed", "hist", "big_hist",
+          # design 0037 Q2
+          "thread_min", "thread_max", "client_p1", "client_p50", "server_nivcsw_run", "load_csw",
+          "load_nivcsw", "load_workers", "server_workers", "load_bg", "server_env", "power",
+          "gate_wait_s", "server_runnable_run_us", "server_rcpu_run_us", "server_pcore_run_us",
+          "load_runnable_us", "load_rcpu_us", "load_pcore_us", "client_hist"]
+MAX_LOAD = float(os.environ.get("AB_MAX_LOAD", "3"))
+MAX_TIME_WAIT = int(os.environ.get("AB_MAX_TIME_WAIT", "2000"))
+GATE_MAX_S = 600
+
+
+def power():
+    """Where the power comes from (macOS): 'AC Power' or 'Battery Power'."""
+    if sys.platform != "darwin":
+        return ""
+    out = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True).stdout
+    return out.split("'")[1] if out.count("'") >= 2 else ""
+
+
+def quiet():
+    """Waits until the machine is quiet enough for a round (design 0037
+    Q6): load average under AB_MAX_LOAD and TIME_WAIT under
+    AB_MAX_TIME_WAIT. Returns the seconds waited, or None if it never got
+    there."""
+    began = time.monotonic()
+    while os.getloadavg()[0] >= MAX_LOAD or time_wait() >= MAX_TIME_WAIT:
+        if time.monotonic() - began > GATE_MAX_S:
+            return None
+        time.sleep(5)
+    return round(time.monotonic() - began, 1)
 
 
 def time_wait():
@@ -147,18 +214,28 @@ def once(side, load, clients, seed):
     counts them all for idle clients), the server's memory and threads are
     read."""
     wl = workload(load)
+    build, kind, options = server_bin(side)
+    waited = quiet()
     wall, mono = time.time(), time.monotonic()
-    build, kind = server_bin(side)
+    load_workers = options.get("load_workers", WORKERS)
+    server_workers = options.get("server_workers", WORKERS)
     row = {"ts": time.strftime("%H:%M:%S"), "server": side, "load": load, "workload": wl, "clients": clients,
            "preload": PRELOAD,
-           "time_wait_before": time_wait()}
+           "time_wait_before": time_wait(), "load_workers": load_workers,
+           "server_workers": server_workers if kind == "async" else "",
+           "load_bg": int(options.get("load_bg", False)),
+           "server_env": " ".join(f"{k}={v}" for k, v in sorted(options["env"].items())),
+           "power": power(), "gate_wait_s": "" if waited is None else waited}
+    if waited is None:
+        row["failed"] = "machine stayed busy"
     with tempfile.TemporaryDirectory(prefix="ab-") as d:
         server = subprocess.Popen(
             [os.path.join(build, "net_server"), "--server", kind,
-             *(["--async-workers", WORKERS] if kind == "async" else []),
+             *(["--async-workers", server_workers] if kind == "async" else []),
              "--system", "oak", "--fs", "disk", "--port", "0", "--max-connections", MAX_CONNECTIONS, "--preload", PRELOAD,
              "--hot", HOT, "--data", d],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            env={**os.environ, **options["env"]})
         try:
             port = server.stdout.readline().strip().removeprefix("port=")
             before = ask(server, "stats")
@@ -169,9 +246,10 @@ def once(side, load, clients, seed):
                            server_threads_mid=bn.threads(server.pid),
                            connections_mid=stats.get("connections", "0"))
             else:
-                args = [os.path.join(bn.BIN, "net_load"), "--port", port, "--workload", wl,
+                args = [*(["taskpolicy", "-b"] if options.get("load_bg") else []),
+                        os.path.join(bn.BIN, "net_load"), "--port", port, "--workload", wl,
                         "--clients", str(clients), "--warmup", WARMUP, "--preload", PRELOAD, "--hot",
-                        HOT, "--seed", str(seed), "--driver", "async", "--workers", WORKERS]
+                        HOT, "--seed", str(seed), "--driver", "async", "--workers", load_workers]
                 if load == "w3":
                     row["idle_in_transaction"] = clients // 2
                     args += ["--mode", "idle", "--hold", str(HOLD), "--window", "0",
@@ -217,10 +295,13 @@ def once(side, load, clients, seed):
             except subprocess.TimeoutExpired:
                 server.kill()
                 row["failed"] = (row.get("failed", "") + " server did not stop").strip()
-    for field, key in [("server_cpu_run_us", "server_cpu_us"), ("server_csw_run", "server_csw")]:
+    for field, key in [("server_cpu_run_us", "server_cpu_us"), ("server_csw_run", "server_csw"),
+                       ("server_nivcsw_run", "server_nivcsw"),
+                       ("server_runnable_run_us", "server_runnable_us"),
+                       ("server_rcpu_run_us", "server_rcpu_us"), ("server_pcore_run_us", "server_pcore_us")]:
         if stats.get(key) and before.get(key):
             row[field] = int(stats[key]) - int(before[key])
-    row["workers"] = WORKERS
+    row["workers"] = server_workers if kind == "async" else WORKERS
     row["engine_commits"] = stats.pop("commits", "")
     stats.pop("connections", None)
     row.update({k: v for k, v in stats.items() if k in FIELDS})
@@ -277,7 +358,10 @@ def environment(path):
                             sh("sysctl", "-n", "net.inet.ip.portrange.last")) if mac else
         sh("cat", "/proc/sys/net/ipv4/ip_local_port_range"),
         "workers": WORKERS,
-        "sides": ",".join(f"{n}={p}:{k}" for n, (p, k) in SIDES.items()),
+        "sides": ",".join(f"{n}={p}:{k}" + "".join(
+            f";{o}={v}" for o, v in opts.items() if o != "env") + "".join(
+            f";env={ek}={ev}" for ek, ev in opts["env"].items())
+            for n, (p, k, opts) in SIDES.items()),
         "warmup_s": WARMUP, "window_s": WINDOW, "hold_s": str(HOLD), "preload": PRELOAD,
         "clients": ",".join(map(str, CLIENTS)), "loads": ",".join(LOADS),
         "max_connections": MAX_CONNECTIONS, "profile": bn.PROFILE,
@@ -331,6 +415,9 @@ def smoke():
             row = once(side, load, 4, seed=1)
             assert not row.get("failed"), row
             assert row.get("server_csw_run", 0) > 0 and "server_cpu_run_us" in row, row
+            assert "server_nivcsw_run" in row and row.get("power") is not None, row
+            if load != "w3":
+                assert row.get("client_hist") and row.get("load_csw"), row
             if load == "w3":
                 assert row["connections_mid"] == "4", row
             else:
@@ -370,11 +457,17 @@ def ratio(a, b):
 
 def aa(rows, server, load, clients, field):
     """A server against itself: the largest ratio between one of its rounds
-    that went first in its pair and one that went second (design 0030 Q10:
-    "the largest difference A/A showed"; review P7 of PR #91). Returned as
-    a ratio above 1, or None."""
-    first = values(rows, server, load, clients, field, 0)
-    second = values(rows, server, load, clients, field, 1)
+    in an even round and one in an odd round (design 0030 Q10: "the
+    largest difference A/A showed"; review P7 of PR #91). With two sides
+    that is its rounds that went first in their pair against those that
+    went second, as it always was; with more, the order flips the same
+    way (design 0037). Returned as a ratio above 1, or None."""
+    def half(parity):
+        return [v for r in rows
+                if r["server"] == server and r["load"] == load and int(r["clients"]) == clients
+                and int(r["round"]) % 2 == parity and not r.get("failed")
+                for v in [num(r, field)] if v is not None]
+    first, second = half(0), half(1)
     pairs = [max(a, b) / min(a, b) for a in first for b in second if a > 0 and b > 0]
     return max(pairs) if pairs else None
 
@@ -490,13 +583,108 @@ def failures(rows):
                   f"{'; '.join(failed)} |")
 
 
+def merged(rows, server, load, clients, field="hist"):
+    """The latency histograms of a side's rounds merged: {bucket: count}."""
+    counts = {}
+    for r in rows:
+        if (r["server"], r["load"], int(r["clients"])) != (server, load, clients) or r.get("failed"):
+            continue
+        cell = r.get(field) or ""
+        if ";" not in cell:
+            continue
+        for part in filter(None, cell.split(";", 1)[1].split(",")):
+            b, c = map(int, part.split(":"))
+            counts[b] = counts.get(b, 0) + c
+    return counts
+
+
+def quantiles(counts, qs):
+    """Quantiles of merged buckets, each the middle of its bucket."""
+    n, out, seen = sum(counts.values()), {}, 0
+    for b in sorted(counts):
+        seen += counts[b]
+        lo, hi = bn.bucket_low(b), bn.bucket_low(b + 1)
+        for q in qs:
+            if q not in out and n and seen >= n * q:
+                out[q] = lo if hi - lo == 1 else (lo + hi) / 2
+    return out
+
+
+def tail(rows, load):
+    """Design 0037: each side's merged latency shape, how evenly its
+    clients were served, and what the server and the load generator spent
+    per request, context switches split into all and involuntary."""
+    sides = list(dict.fromkeys(r["server"] for r in rows))
+    clients_all = sorted({int(r["clients"]) for r in rows if r["load"] == load})
+    print(f"\n### {load} latency shape (merged histograms)\n")
+    print("| clients | side | per second | p50 | p90 | p99 | p99.9 | p99 ÷ p50 |")
+    print("|---|---|---|---|---|---|---|---|")
+    for clients in clients_all:
+        for s in sides:
+            q = quantiles(merged(rows, s, load, clients), (0.5, 0.9, 0.99, 0.999))
+            ps = values(rows, s, load, clients, "per_second")
+            if not q:
+                continue
+            ms = lambda x: f"{x / 1000:.2f} ms"  # noqa: E731
+            print(f"| {clients} | {s} | {statistics.median(ps):,.0f} | {ms(q[0.5])} | {ms(q[0.9])} | "
+                  f"{ms(q[0.99])} | {ms(q[0.999])} | {q[0.99] / q[0.5]:.2f} |")
+    print(f"\n### {load} per client, per request (medians of rounds)\n")
+    print("| clients | side | client min ÷ p50 | client p1 ÷ p50 | client max ÷ p50 | server csw | "
+          "server nivcsw | server CPU µs | server runnable µs | server P-core | load csw | load nivcsw | "
+          "load CPU µs | load runnable µs | load P-core |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for clients in clients_all:
+        for s in sides:
+            rs = [r for r in rows if (r["server"], r["load"], int(r["clients"])) == (s, load, clients)
+                  and not r.get("failed")]
+            if not rs:
+                continue
+
+            def med(f, rs=rs):
+                xs = [v for v in map(f, rs) if v is not None]
+                return statistics.median(xs) if xs else None
+
+            def share(field, rs=rs):
+                return med(lambda r: num(r, field) / num(r, "client_p50")
+                           if num(r, field) is not None and num(r, "client_p50") else None)
+
+            def per(field, rs=rs):
+                return med(lambda r: num(r, field) / num(r, "total_commits")
+                           if num(r, field) is not None and num(r, "total_commits") else None)
+            def frac(part, whole, rs=rs):
+                return med(lambda r: num(r, part) / num(r, whole)
+                           if num(r, part) is not None and num(r, whole) else None)
+            f3 = lambda x: "–" if x is None else f"{x:.3f}"  # noqa: E731
+            pc = lambda x: "–" if x is None else f"{x * 100:.0f}%"  # noqa: E731
+            f1 = lambda x: "–" if x is None else f"{x:.1f}"  # noqa: E731
+            print(f"| {clients} | {s} | {f3(share('thread_min'))} | {f3(share('client_p1'))} | "
+                  f"{f3(share('thread_max'))} | {f3(per('server_csw_run'))} | {f3(per('server_nivcsw_run'))} | "
+                  f"{f1(per('server_cpu_run_us'))} | {f1(per('server_runnable_run_us'))} | "
+                  f"{pc(frac('server_pcore_run_us', 'server_rcpu_run_us'))} | "
+                  f"{f3(per('load_csw'))} | {f3(per('load_nivcsw'))} | "
+                  f"{f1(per('load_cpu_us'))} | {f1(per('load_runnable_us'))} | "
+                  f"{pc(frac('load_pcore_us', 'load_rcpu_us'))} |")
+
+
 def report(paths):
     global A, B, SERVERS
     rows = read(paths)
-    # The sides as the CSV names them, in the order they first ran.
+    # The sides as the CSV names them, in the order they first ran; each
+    # is compared with the first (design 0037).
     seen = list(dict.fromkeys(r["server"] for r in rows))
-    if len(seen) == 2:
-        A, B = SERVERS = seen
+    for other in seen[1:]:
+        A, B = SERVERS = [seen[0], other]
+        pair = [r for r in rows if r["server"] in SERVERS]
+        if len(seen) > 2:
+            print(f"\n## {B} against {A}")
+        report_pair(pair)
+    for load in ["w1", "w2"]:
+        if any(r["load"] == load for r in rows) and any(r.get("client_p50") for r in rows):
+            tail(rows, load)
+    failures(rows)
+
+
+def report_pair(rows):
     us = lambda x: f"{x / 1000:.2f} ms"  # noqa: E731
     per_s = lambda x: f"{x:,.0f}"  # noqa: E731
     for load in ["w1", "w2"]:
@@ -517,7 +705,6 @@ def report(paths):
         compare(rows, load, "big_per_second", lambda x: f"{x:.1f}")
         compare(rows, load, "big_p50_us", us)
     held(rows)
-    failures(rows)
 
 
 def main():

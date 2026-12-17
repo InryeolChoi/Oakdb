@@ -752,4 +752,70 @@ fn serve_takes_the_handshake_and_write_limits_from_its_flags() {
     );
     assert_eq!(out.status.code(), Some(2));
 }
+
+// --- Hidden tokio knobs for an experiment (issue #95, design 0037 Q5) ---
+
+/// A knob with a value tokio cannot take stops the async server before it
+/// listens, naming the variable, rather than panicking in its runtime. The
+/// thread server never reads the knobs, so it starts and serves.
+#[test]
+fn a_bad_tokio_knob_stops_only_the_async_server() {
+    for (var, bad) in [
+        ("OAKDB_TOKIO_EVENT_INTERVAL", "0"),
+        ("OAKDB_TOKIO_GLOBAL_QUEUE_INTERVAL", "seven"),
+        ("OAKDB_TOKIO_QOS", "fast"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        if IO_FLAG == "async" {
+            let out = output_within(
+                oakdb()
+                    .args(["serve", "--io", IO_FLAG, "--port", "0", "--data"])
+                    .arg(dir.path())
+                    .env(var, bad),
+                "",
+            );
+            assert_eq!(out.status.code(), Some(1), "{var}={bad}");
+            let err = text(&out.stderr);
+            assert!(err.contains(var) && err.contains(bad), "{err}");
+        } else {
+            let mut child = oakdb()
+                .args(["serve", "--io", IO_FLAG, "--port", "0", "--data"])
+                .arg(dir.path())
+                .env(var, bad)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let port = port_of(&first_line(&mut child));
+            let out = cli(port, "CREATE TABLE t (id INTEGER PRIMARY KEY);\n");
+            let _ = child.kill();
+            let _ = child.wait();
+            assert!(out.status.success(), "{}", text(&out.stderr));
+        }
+    }
+}
+
+/// A knob that is set is said once at start by the async server, so a log
+/// tells what ran; the thread server says nothing of it.
+#[test]
+fn a_set_tokio_knob_is_logged_by_the_async_server_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = oakdb()
+        .args(["serve", "--io", IO_FLAG, "--port", "0", "--data"])
+        .arg(dir.path())
+        .env("OAKDB_TOKIO_EVENT_INTERVAL", "7")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let port = port_of(&first_line(&mut child));
+    let out = cli(port, "CREATE TABLE t (id INTEGER PRIMARY KEY);\n");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
+    let logged = err.contains("OAKDB_TOKIO") && err.contains("event_interval=7");
+    assert_eq!(logged, IO_FLAG == "async", "{err}");
+}
 }

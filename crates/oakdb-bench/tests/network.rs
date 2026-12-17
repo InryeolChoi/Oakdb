@@ -334,6 +334,15 @@ fn the_server_binary_reports_its_port_and_stats_and_stops_on_request() {
         line.starts_with("stats ") && line.contains("commits="),
         "{line:?}"
     );
+    // The involuntary context switches apart (design 0037 Q2).
+    assert!(line.contains(" server_nivcsw="), "{line:?}");
+    for field in [
+        " server_runnable_us=",
+        " server_rcpu_us=",
+        " server_pcore_us=",
+    ] {
+        assert!(line.contains(field), "{field} missing: {line:?}");
+    }
     writeln!(stdin, "stop").unwrap();
     line.clear();
     out.read_line(&mut line).unwrap();
@@ -526,4 +535,144 @@ fn no_big_readers_by_default() {
     assert_eq!(out.big_commits, 0);
     assert_eq!(out.big_rows, 0);
     assert!(out.line().contains("big=0 "), "{}", out.line());
+}
+
+// ---- the tail-latency instrumentation (issue #95, design 0037 Q2) ----
+
+/// Involuntary context switches only grow, and are some of all of them.
+#[test]
+fn involuntary_context_switches_are_counted_apart() {
+    let before = net::involuntary_context_switches();
+    let all_before = net::context_switches();
+    let spin = std::time::Instant::now();
+    while spin.elapsed() < Duration::from_millis(20) {
+        std::hint::spin_loop();
+    }
+    let after = net::involuntary_context_switches();
+    let all_after = net::context_switches();
+    assert!(after >= before, "{before} -> {after}");
+    assert!(after <= all_after, "{after} of {all_after}");
+    assert!(all_after > all_before || after == before);
+}
+
+/// The scheduler's view of this process (design 0037 Q2): CPU time that
+/// grows with work, time spent ready but not running, and, on macOS, how
+/// much of the CPU time was on performance cores.
+#[test]
+fn the_schedulers_view_of_this_process_is_read() {
+    // Other tests run in this process too, so the counts are checked
+    // against getrusage's over the same stretch, not against the spin.
+    let cpu_before = net::cpu_us();
+    let before = net::SchedUsage::now().expect("read on macOS and Linux");
+    let spin = std::time::Instant::now();
+    while spin.elapsed() < Duration::from_millis(30) {
+        std::hint::spin_loop();
+    }
+    let after = net::SchedUsage::now().unwrap();
+    let cpu_after = net::cpu_us();
+    let grew = after.since(&before);
+    assert!(grew.cpu_ns >= 20_000_000, "{grew:?}");
+    // Not more than getrusage says around it: the same clock, in ns.
+    assert!(
+        grew.cpu_ns / 1000 <= (cpu_after - cpu_before) + 1000,
+        "{grew:?} {}",
+        cpu_after - cpu_before
+    );
+    assert!(
+        after.runnable_ns >= before.runnable_ns,
+        "{before:?} {after:?}"
+    );
+    if cfg!(target_os = "macos") {
+        let p = grew.pcore_cpu_ns.expect("macOS says it");
+        assert!(p <= grew.cpu_ns + grew.cpu_ns / 20, "{grew:?}");
+    } else {
+        assert_eq!(after.pcore_cpu_ns, None);
+    }
+}
+
+/// The load generator says how its requests split over the clients (the
+/// fewest and most it had already; now a histogram of every client's
+/// count), and its own context switches during the window.
+#[test]
+fn the_load_says_each_clients_share_and_its_own_context_switches() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = oak_server(dir.path(), 64);
+    for driver in [
+        net::Driver::Threads,
+        net::Driver::Async { workers: Some(2) },
+    ] {
+        let out = net::run_load(&LoadConfig {
+            driver,
+            ..load(addr, NetWorkload::N2, 8)
+        });
+        assert!(out.commits > 0, "{out:?}");
+        assert_eq!(out.per_client.count(), 8, "{out:?}");
+        let low = out.per_client.quantile(0.0);
+        let high = out.per_client.quantile(1.0);
+        // Within a bucket's width (1/16) of the exact fewest and most.
+        assert!(low <= out.thread_min as f64 * 1.07 + 1.0, "{low} {out:?}");
+        assert!(high + 1.0 >= out.thread_max as f64 * 0.93, "{high} {out:?}");
+        assert!(out.load_csw > 0, "{out:?}");
+        assert!(out.load_nivcsw <= out.load_csw, "{out:?}");
+        assert!(out.load_sched.is_some_and(|u| u.cpu_ns > 0), "{out:?}");
+        let line = out.line();
+        for field in [
+            " client_hist=",
+            " load_csw=",
+            " load_nivcsw=",
+            " client_p1=",
+            " client_p50=",
+            " load_runnable_us=",
+            " load_rcpu_us=",
+            " load_pcore_us=",
+        ] {
+            assert!(line.contains(field), "{field} missing: {line}");
+        }
+        let hist = line
+            .split_whitespace()
+            .find_map(|f| f.strip_prefix("client_hist="))
+            .unwrap();
+        assert_eq!(Histogram::decode(hist).unwrap().count(), 8, "{hist}");
+    }
+}
+
+/// The async `net_server` takes the hidden tokio knobs from its
+/// environment (design 0037 Q5) and serves with them.
+#[test]
+fn the_async_server_binary_serves_with_the_tokio_knobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_net_server"))
+        .args([
+            "--server",
+            "async",
+            "--async-workers",
+            "2",
+            "--fs",
+            "nosync",
+            "--port",
+            "0",
+        ])
+        .args(["--preload", "100", "--data"])
+        .arg(dir.path())
+        .env("OAKDB_TOKIO_EVENT_INTERVAL", "7")
+        .env("OAKDB_TOKIO_GLOBAL_QUEUE_INTERVAL", "7")
+        .env("OAKDB_TOKIO_QOS", "user-interactive")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let port: u16 = line.trim().strip_prefix("port=").unwrap().parse().unwrap();
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let done = net::run_load(&LoadConfig {
+        preload: 100,
+        ..load(addr, NetWorkload::N2, 4)
+    });
+    assert!(done.commits > 0 && done.errors == 0, "{done:?}");
+    writeln!(stdin, "stop").unwrap();
+    assert!(child.wait().unwrap().success());
 }
