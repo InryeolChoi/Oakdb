@@ -107,6 +107,15 @@ fn create_table<H: DbHandle>(
             ))
         }
     };
+    // A name too long for its catalog key fails here, before the id is
+    // taken (design 0023, 3-1): `find` takes such a name for no table.
+    let key_len = catalog::table_key(&name).len();
+    if key_len > oakdb::MAX_KEY_LEN {
+        return Err(SqlError::Engine(oakdb::Error::KeyTooLarge {
+            len: key_len,
+            max: oakdb::MAX_KEY_LEN,
+        }));
+    }
     if catalog::find(txn, &name)?.is_some() {
         return Err(SqlError::TableExists(name));
     }

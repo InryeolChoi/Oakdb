@@ -2,9 +2,12 @@
 //! engine under keys that start with [`CATALOG_PREFIX`] (design 0017,
 //! sections 1 and 2-3).
 //!
-//! It is read from the engine at every statement, inside the statement's
-//! transaction, rather than cached: a cache would need rules for when it
-//! goes stale once statements can share a transaction (#35).
+//! A statement reads it from the engine every time, inside the statement's
+//! transaction, rather than from a cache: a cache would need rules for
+//! when it goes stale once statements can share a transaction (#35). The
+//! one copy kept is a session's hint for where a statement runs
+//! (`SessionOn::touches_one_key`, #115): committed tables, which never
+//! change, and never used to run the statement itself.
 
 use oakdb::{DbHandle, TxnOn};
 
@@ -151,9 +154,15 @@ pub(crate) fn decode(name: &str, bytes: &[u8]) -> Result<Table, SqlError> {
     })
 }
 
-/// Table `name`, if it exists.
+/// Table `name`, if it exists. A name too long for its key names no table
+/// (design 0019 Q5, issue #117 Q3): no table could have been stored under
+/// it, so it is "no such table", not the engine's key limit.
 pub(crate) fn find<H: DbHandle>(txn: &TxnOn<H>, name: &str) -> Result<Option<Table>, SqlError> {
-    match txn.get(&table_key(name))? {
+    let key = table_key(name);
+    if key.len() > oakdb::MAX_KEY_LEN {
+        return Ok(None);
+    }
+    match txn.get(&key)? {
         None => Ok(None),
         Some(bytes) => decode(name, &bytes).map(Some),
     }

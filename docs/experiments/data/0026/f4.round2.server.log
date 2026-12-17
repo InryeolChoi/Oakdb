@@ -1,0 +1,18 @@
+### start --io async --async-workers 2 at 21:20:41
+oakdb: 127.0.0.1:60513 connected
+oakdb: 127.0.0.1:60513 disconnected
+oakdb: 127.0.0.1:60515 connected
+oakdb: 127.0.0.1:60515 disconnected
+oakdb: 127.0.0.1:60516 connected
+oakdb: 127.0.0.1:60517 connected
+oakdb: 127.0.0.1:60518 connected
+oakdb: 127.0.0.1:60519 connected
+### start --io async at 21:20:42
+oakdb: 127.0.0.1:60521 connected
+oakdb: 127.0.0.1:60521 disconnected
+oakdb: 127.0.0.1:60522 connected
+oakdb: SIGTERM received; shutting down (send it again to stop at once)
+oakdb: 127.0.0.1:60522 disconnected
+oakdb: shutting down: 1 connections, 0 in a transaction; waiting up to 10s for transactions
+oakdb: checkpointed and closed
+oakdb: shut down in 0.0s: 0 connections closed, 0 transactions rolled back
