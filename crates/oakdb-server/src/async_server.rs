@@ -12,9 +12,13 @@
 //! - for its client: the task sleeps on the socket, holding no thread,
 //!   and wakes on the shutdown signal (a `watch`) or a timer, not on a
 //!   knock or a tick (Q6);
-//! - for a commit's sync: the statement runs on the worker up to its
-//!   commit ([`oakdb_sql::SessionOn::start`]), and the task awaits the
-//!   engine's commit ticket, so no thread waits for the disk (Q3).
+//! - for a commit's sync: the statement runs up to its commit
+//!   ([`oakdb_sql::SessionOn::start_prepared`]), and the task awaits the
+//!   engine's commit ticket, so no thread waits for the disk (Q3);
+//! - for a statement that may read many rows: it runs, and its response
+//!   is encoded, on a thread of the blocking pool, so the worker serves
+//!   other connections meanwhile. One that touches one key at most runs on
+//!   the worker (design 0034 Q1, Q2).
 //!
 //! `select!` drops the branches that lose, so it is used only where
 //! dropping loses nothing (Q6): around `fill_buf`, which looks at bytes
@@ -45,9 +49,9 @@ use crate::protocol::{
     Response, FIRST_READ, VERSION,
 };
 use crate::server::{
-    deadline_after, error_frame, idle_error, no_hello_message, respond, rolled_back_on_error,
-    shut_session, timed_out, warn_if_old, Lingering, Open, Shared, Slot, LINGER,
-    SHUTTING_DOWN_MESSAGE, TICK,
+    deadline_after, error_frame, idle_error, no_hello_message, read_off, respond,
+    rolled_back_on_error, shut_session, timed_out, warn_if_old, Lingering, Open, Shared, Slot,
+    LINGER, SHUTTING_DOWN_MESSAGE, TICK,
 };
 
 /// A connection: the socket, read through a buffer. Writes go straight
@@ -148,8 +152,10 @@ where
 /// Sends an error to a client turned away at the door, on a task of its
 /// own, and closes once it has had a moment to read it. Past
 /// [`crate::server::MAX_LINGERING`] such clients the socket closes at
-/// once, after reading off what has already arrived, as in the thread
-/// server.
+/// once, after reading off what has already arrived, at most
+/// `MAX_DRAIN` bytes as in the thread server: the reading does not wait,
+/// so a client that keeps sending would otherwise hold the worker (issue
+/// #117 N1).
 fn refuse(lingering: &Arc<AtomicUsize>, stream: TcpStream, code: u8, message: String) {
     let turn = Lingering::take(lingering);
     tokio::spawn(async move {
@@ -161,10 +167,7 @@ fn refuse(lingering: &Arc<AtomicUsize>, stream: TcpStream, code: u8, message: St
                 linger(&mut conn).await;
                 drop(turn);
             }
-            None => {
-                let mut sink = [0u8; 4096];
-                while matches!(conn.get_ref().try_read(&mut sink), Ok(n) if n > 0) {}
-            }
+            None => read_off(|sink| conn.get_ref().try_read(sink)),
         }
     });
 }
@@ -369,6 +372,16 @@ where
     }
     #[cfg(test)]
     let planted = sql == tests::PANIC_OFF_THE_WORKER;
+    // `run` is never cancelled: it is awaited outside any `select!`, and
+    // only the runtime's end drops it. That is what makes the swap below
+    // safe; were this future dropped at an `.await`, the session would be
+    // dropped on the pool's thread and its transaction rolled back, the
+    // stand-in left in its place. Keep `run` out of `select!`.
+    //
+    // When all `workers * 2` threads of the pool are busy, the statement
+    // waits in tokio's queue, which has no bound but the connections' seats
+    // (design 0034 Q3), its task holding the stand-in meanwhile.
+    //
     // A session with no transaction stands in meanwhile. If the statement
     // panics, the session is dropped on the pool's thread, which rolls its
     // transaction back, and the panic goes on in this task (design 0025
@@ -610,7 +623,7 @@ async fn send(conn: &mut Conn, response: &Response, limit: Option<Duration>) -> 
     send_encoded(conn, response.encode(), limit).await
 }
 
-/// Writes an encoded response, or, if it could not be encoded, 0x48.
+/// Writes an encoded response, or, if it could not be encoded, 0x44.
 async fn send_encoded(
     conn: &mut Conn,
     encoded: Encoded,
@@ -698,90 +711,43 @@ async fn shut<F: Fs>(
 #[cfg(test)]
 mod tests {
     use std::net::TcpStream as StdStream;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::Arc;
     use std::time::Duration;
 
-    use oakdb::fs::sim::SimFs;
-    use oakdb::Db;
-
-    use crate::allow::Allowlist;
     use crate::protocol::{code, read_frame, write_frame, Request, Response, VERSION};
-    use crate::server::tests::PANIC;
+    use crate::server::tests::{shared_for, PANIC};
+    use crate::server::Slot;
+
+    /// A refused client that the server cannot linger on, and that keeps
+    /// sending, does not hold the worker: the server reads off at most
+    /// `MAX_DRAIN` bytes, as the thread server does (issue #117 N1).
+    #[test]
+    fn reading_off_a_refused_client_stops_after_max_drain() {
+        // A client that always has more to send, cut at 1 MiB so the test
+        // ends even when the reading does not.
+        let endless = 1024 * 1024;
+        let mut taken = 0;
+        super::read_off(|sink| {
+            if taken >= endless {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            taken += sink.len();
+            Ok(sink.len())
+        });
+        let bound = crate::server::MAX_DRAIN + 4096;
+        assert!(taken <= bound, "read {taken} bytes, over {bound}");
+    }
 
     /// A statement that reads many rows, so runs off the worker, and that
     /// panics there in a test build.
     pub(super) const PANIC_OFF_THE_WORKER: &str = "SELECT id FROM t WHERE id >= 0";
-    use crate::server::{Shared, Slot};
 
     /// The async twin of the thread server's test (review P1 of PR #91):
     /// a panic while a task serves a statement reaches the client as 0x7F,
     /// and the session dropped with the task rolls its transaction back.
     #[test]
     fn a_panic_inside_a_transaction_sends_0x7f_and_rolls_the_transaction_back() {
-        let shared = Arc::new(Shared {
-            db: Arc::new(Db::open_with(SimFs::new(), "/oak").unwrap()),
-            allow: Allowlist::default(),
-            max_connections: 1,
-            active: AtomicUsize::new(0),
-            stop_logged: AtomicBool::new(false),
-            idle_in_transaction: None,
-            idle: None,
-            handshake: None,
-            write: None,
-            long_transaction: None,
-            stop: Arc::default(),
-            grace: Duration::ZERO,
-            closed: AtomicUsize::new(0),
-            rolled_back: AtomicUsize::new(0),
-        });
-        oakdb_sql::execute(&shared.db, "CREATE TABLE t (id INTEGER PRIMARY KEY)").unwrap();
-        let runtime = super::runtime(Some(1)).unwrap();
-        let listener = runtime
-            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
-            .unwrap();
-        let mut client = StdStream::connect(listener.local_addr().unwrap()).unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let serving = {
-            let shared = Arc::clone(&shared);
-            runtime.spawn(async move {
-                let (stream, peer) = listener.accept().await.unwrap();
-                let slot = Slot::take(&shared).expect("a seat is free");
-                super::connection(slot, stream, peer).await;
-            })
-        };
-
-        let mut ask = |request: Request| {
-            write_frame(&mut client, &request.encode()).unwrap();
-            Response::decode(read_frame(&mut client).unwrap().unwrap()).unwrap()
-        };
-        ask(Request::Hello { version: VERSION });
-        assert_eq!(ask(Request::Query("BEGIN".into())), Response::Done);
-        assert_eq!(
-            ask(Request::Query("INSERT INTO t VALUES (1)".into())),
-            Response::Affected(1)
-        );
-        assert_eq!(shared.db.stats().open_transactions, 1);
-        match ask(Request::Query(PANIC.into())) {
-            Response::Error { code, .. } => assert_eq!(code, code::INTERNAL),
-            other => panic!("expected ERROR, got {other:?}"),
-        }
-        drop(client);
-        runtime.block_on(serving).unwrap();
-
-        // The task's future, and the session in it, were dropped.
-        assert_eq!(shared.db.stats().open_transactions, 0);
-        assert_eq!(shared.active.load(std::sync::atomic::Ordering::Acquire), 0);
-        let out = oakdb_sql::execute(&shared.db, "SELECT id FROM t").unwrap();
-        assert_eq!(
-            out,
-            oakdb_sql::Output::Rows {
-                columns: vec!["id".into()],
-                rows: vec![]
-            }
-        );
+        a_panic_sends_0x7f_and_rolls_back(PANIC);
     }
 
     /// The same when the statement panics off the worker, on a thread of
@@ -789,22 +755,13 @@ mod tests {
     /// is dropped there, which rolls its transaction back.
     #[test]
     fn a_panic_off_the_worker_sends_0x7f_and_rolls_the_transaction_back() {
-        let shared = Arc::new(Shared {
-            db: Arc::new(Db::open_with(SimFs::new(), "/oak").unwrap()),
-            allow: Allowlist::default(),
-            max_connections: 1,
-            active: AtomicUsize::new(0),
-            stop_logged: AtomicBool::new(false),
-            idle_in_transaction: None,
-            idle: None,
-            handshake: None,
-            write: None,
-            long_transaction: None,
-            stop: Arc::default(),
-            grace: Duration::ZERO,
-            closed: AtomicUsize::new(0),
-            rolled_back: AtomicUsize::new(0),
-        });
+        a_panic_sends_0x7f_and_rolls_back(PANIC_OFF_THE_WORKER);
+    }
+
+    /// Sends `statement`, which panics, inside a transaction, and checks
+    /// that the client gets 0x7F and the transaction is rolled back.
+    fn a_panic_sends_0x7f_and_rolls_back(statement: &str) {
+        let shared = shared_for(1);
         oakdb_sql::execute(&shared.db, "CREATE TABLE t (id INTEGER PRIMARY KEY)").unwrap();
         let runtime = super::runtime(Some(1)).unwrap();
         let listener = runtime
@@ -834,14 +791,14 @@ mod tests {
             Response::Affected(1)
         );
         assert_eq!(shared.db.stats().open_transactions, 1);
-        match ask(Request::Query(PANIC_OFF_THE_WORKER.into())) {
+        match ask(Request::Query(statement.into())) {
             Response::Error { code, .. } => assert_eq!(code, code::INTERNAL),
             other => panic!("expected ERROR, got {other:?}"),
         }
         drop(client);
         runtime.block_on(serving).unwrap();
 
-        // The session that went to the pool was dropped there.
+        // The session was dropped: with the task, or on the pool's thread.
         assert_eq!(shared.db.stats().open_transactions, 0);
         assert_eq!(shared.active.load(std::sync::atomic::Ordering::Acquire), 0);
         let out = oakdb_sql::execute(&shared.db, "SELECT id FROM t").unwrap();

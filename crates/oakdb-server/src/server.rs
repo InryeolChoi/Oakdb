@@ -846,24 +846,31 @@ fn refuse_with(
         // send a reset, which can wipe out the error before the client
         // reads it (issue #97): read off what has come, as below.
     }
-    // At most MAX_DRAIN bytes: a client that keeps sending must not hold
-    // the accepting thread (review P9). What comes after the reading off
-    // can still meet a reset (design 0031, a known limit).
+    // What comes after the reading off can still meet a reset (design
+    // 0031, a known limit).
     if stream.set_nonblocking(true).is_ok() {
-        let mut sink = [0u8; 4096];
-        let mut drained = 0;
-        while drained < MAX_DRAIN {
-            match (&*stream).read(&mut sink) {
-                Ok(n) if n > 0 => drained += n,
-                _ => break,
-            }
+        read_off(|sink| (&*stream).read(sink));
+    }
+}
+
+/// Reads off what has already arrived, with `read`, which does not wait,
+/// and at most [`MAX_DRAIN`] bytes: a client that keeps sending must not
+/// hold the accepting thread (review P9) or an async worker (issue #117
+/// N1).
+pub(crate) fn read_off(mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) {
+    let mut sink = [0u8; 4096];
+    let mut drained = 0;
+    while drained < MAX_DRAIN {
+        match read(&mut sink) {
+            Ok(n) if n > 0 => drained += n,
+            _ => break,
         }
     }
 }
 
 /// How much a refusal reads off a socket it cannot linger on: a HELLO and
 /// more, far less than a client could keep sending.
-const MAX_DRAIN: usize = 64 * 1024;
+pub(crate) const MAX_DRAIN: usize = 64 * 1024;
 
 /// One of the `max_connections` seats, given back when dropped.
 pub(crate) struct Slot<F: Fs> {
@@ -1466,10 +1473,31 @@ pub(crate) fn respond<F: Fs>(shared: &Shared<F>, result: Result<Output, SqlError
             }
             Response::Error {
                 code,
-                message: e.to_string(),
+                message: cut_message(e.to_string()),
             }
         }
     }
+}
+
+/// The longest error message sent, in bytes: far more than any message
+/// needs, and far less than a frame.
+pub(crate) const MAX_MESSAGE: usize = 4096;
+
+/// `message`, cut to [`MAX_MESSAGE`] bytes at a character's edge and
+/// ending in `…` if it was longer. A message can echo a name or a word the
+/// client wrote, which can be almost a frame long: cut, the error still
+/// fits a frame and keeps its own code, where it would otherwise fail to
+/// encode and `0x44` would come instead (issue #117 N7).
+fn cut_message(mut message: String) -> String {
+    if message.len() > MAX_MESSAGE {
+        let mut end = MAX_MESSAGE;
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        message.truncate(end);
+        message.push('…');
+    }
+    message
 }
 
 #[cfg(test)]
@@ -1480,6 +1508,19 @@ pub(crate) mod tests {
     /// A statement [`run`] panics on, in test builds only: no statement
     /// reaches a real panic on a connection's thread (design 0025 Q8).
     pub(crate) const PANIC: &str = "-- panic, planted by the test";
+
+    /// A long message is cut at a character's edge, never inside one, and
+    /// says it was cut; a short one goes as it is (issue #117 N7).
+    #[test]
+    fn a_long_message_is_cut_at_a_characters_edge() {
+        assert_eq!(cut_message("no such table: t".into()), "no such table: t");
+        // 4096 is not a multiple of 3, so the edge falls inside a 김.
+        let long = "김".repeat(MAX_MESSAGE);
+        let cut = cut_message(long);
+        assert!(cut.len() <= MAX_MESSAGE + '…'.len_utf8(), "{}", cut.len());
+        assert!(cut.len() > MAX_MESSAGE - 3, "{}", cut.len());
+        assert!(cut.ends_with("김…"));
+    }
 
     /// A [`Spawn`] that never gets a thread, as when the system has none
     /// left to give (issue #97).
@@ -1501,7 +1542,7 @@ pub(crate) mod tests {
     }
 
     /// The server's state for a test, on a simulated disk.
-    fn shared_for(max_connections: usize) -> Arc<Shared<oakdb::fs::sim::SimFs>> {
+    pub(crate) fn shared_for(max_connections: usize) -> Arc<Shared<oakdb::fs::sim::SimFs>> {
         Arc::new(Shared {
             db: Arc::new(Db::open_with(oakdb::fs::sim::SimFs::new(), "/oak").unwrap()),
             allow: Allowlist::default(),
