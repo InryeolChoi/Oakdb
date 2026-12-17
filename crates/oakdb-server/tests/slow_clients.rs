@@ -28,12 +28,13 @@ const LIMIT: Duration = Duration::from_millis(600);
 /// How long a test waits on the server before failing instead of hanging.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The write limit of the slow reader's test. Progress reaches the server
-/// in chunks the system decides: up to 0.8 s apart on macOS (design 0032
-/// I1), and on Linux an async write waits until about half of what it
-/// queued is gone, seconds for this reader (experiment 0024, finding D,
-/// left to #105). So the limit is generous here: this test says a steady
-/// reader is not cut, not how exactly progress is counted.
+/// The write limit of the slow reader's test. The server counts what its
+/// socket takes, and the system frees room in batches: with buffers it
+/// has grown, up to about 1 MB, so this reader can show the server no
+/// progress for over a second (experiment 0027, finding G; at 2 s macOS CI
+/// cut it). So the limit is generous here: this test says a steady reader
+/// is not cut, not how exactly progress is counted. `write_progress.rs`
+/// tests a steady reader with a 2 s limit and a buffer that does not grow.
 const SLOW_WRITE_LIMIT: Duration = Duration::from_secs(10);
 
 /// Rows in `big`, each about 100 bytes: a SELECT of them all is far more

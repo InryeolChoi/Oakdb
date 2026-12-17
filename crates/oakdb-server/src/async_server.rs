@@ -30,6 +30,7 @@
 use std::future::Future;
 use std::io;
 use std::net::{SocketAddr, TcpListener as StdListener};
+use std::os::fd::AsRawFd;
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::atomic::AtomicUsize;
@@ -40,18 +41,19 @@ use std::time::{Duration, Instant};
 use oakdb::fs::Fs;
 use oakdb::Db;
 use oakdb_sql::OwnedSession;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Interest};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 
+use crate::progress::{send_now, Progress};
 use crate::protocol::{
     closes, code, data_len, DecodeError, EncodedFrame, Frame, FrameError, Request, Response,
     RowsEncoder, Sending, FIRST_READ, VERSION,
 };
 use crate::server::{
-    answer, deadline_after, encode, error_frame, idle_error, no_hello_message, read_off,
-    rolled_back_on_error, shut_session, timed_out, warn_if_old, Encoded, Lingering, Open, Shared,
-    Slot, LINGER, SHUTTING_DOWN_MESSAGE, TICK,
+    answer, deadline_after, earliest, encode, error_encoded, idle_error, no_hello_message,
+    read_off, rolled_back_on_error, shut_session, timed_out, warn_if_old, Encoded, Lingering, Open,
+    Shared, Slot, LINGER, SHUTTING_DOWN_MESSAGE, TICK,
 };
 
 /// A connection: the socket, read through a buffer. Writes go straight
@@ -376,9 +378,7 @@ fn refuse(lingering: &Arc<AtomicUsize>, stream: TcpStream, code: u8, message: St
     let turn = Lingering::take(lingering);
     tokio::spawn(async move {
         let mut conn = BufReader::new(stream);
-        let frame = EncodedFrame::from_frame(error_frame(code, message))
-            .expect("an error message fits in a frame");
-        let _ = write(&mut conn, &frame, Some(LINGER)).await;
+        let _ = write(&mut conn, &error_encoded(code, message), Some(LINGER)).await;
         let _ = conn.get_mut().shutdown().await;
         match turn {
             Some(turn) => {
@@ -462,12 +462,14 @@ where
     // The handshake, waited for as any frame is, so a shutdown reaches a
     // client that has not said HELLO yet too. The whole HELLO has one
     // deadline, as in the thread server (design 0032 Q1).
-    let hello_by = shared.handshake.and_then(deadline_after);
+    let hello_by = shared.handshake_timeout.and_then(deadline_after);
+    // Only a deadline can run out, so the limit is there when it is used.
+    let hello_limit = shared.handshake_timeout.unwrap_or_default();
     let left = hello_by.map(|by| by.saturating_duration_since(Instant::now()));
     match wait_for_frame(shared, conn, left, &mut open, peer, false).await? {
         Wait::Ready => {}
         Wait::Closed => return Ok(()),
-        Wait::Idle => return no_hello(conn, shared.handshake, peer).await,
+        Wait::Idle => return no_hello(conn, hello_limit, peer).await,
         Wait::ShuttingDown => return shut(shared, conn, None::<OwnedSession<F>>).await,
     }
     let mut stopped = false;
@@ -479,13 +481,13 @@ where
         None => Ok(read.await),
     };
     let frame = match read {
-        Err(_elapsed) => return no_hello(conn, shared.handshake, peer).await,
+        Err(_elapsed) => return no_hello(conn, hello_limit, peer).await,
         Ok(Ok(Some(frame))) => frame,
         Ok(Ok(None)) => return Ok(()),
         Ok(Err(FrameError::Io(_))) if stopped => {
             return shut(shared, conn, None::<OwnedSession<F>>).await
         }
-        Ok(Err(e)) => return frame_failed(conn, e, None).await,
+        Ok(Err(e)) => return frame_failed(conn, e, shared.write_timeout).await,
     };
     let refused = match Request::decode(frame) {
         Ok(Request::Hello { version: VERSION }) => None,
@@ -495,15 +497,19 @@ where
         Err(DecodeError::BadMagic) => Some("not an Oakdb client".to_string()),
         _ => Some("the first frame must be HELLO".to_string()),
     };
+    // The handshake's writes, as every write, make progress within the
+    // write limit, counted by the same clock as the thread server's
+    // (design 0035 Q5 P2, S8).
     if let Some(message) = refused {
-        return send_error(conn, code::HANDSHAKE, message, None)
+        return send_error(conn, code::HANDSHAKE, message, shared.write_timeout)
             .await
             .map(|_| ());
     }
     if shared.shutting_down(false) {
         return shut(shared, conn, None::<OwnedSession<F>>).await;
     }
-    send(conn, &Response::Ready { version: VERSION }, None).await?;
+    let ready = Response::Ready { version: VERSION };
+    send(conn, &ready, shared.write_timeout).await?;
 
     // Dropped however this function ends, a panic included: that rolls an
     // open transaction back (design 0025 Q1). It holds the database, so it
@@ -533,7 +539,7 @@ where
             Err(FrameError::Io(e)) if timed_out(&e) => {
                 return idled(conn, session, idle, peer).await;
             }
-            Err(e) => return frame_failed(conn, e, shared.write).await,
+            Err(e) => return frame_failed(conn, e, shared.write_timeout).await,
         };
         let failed = match Request::decode(frame) {
             Ok(Request::Query(sql)) => {
@@ -547,7 +553,7 @@ where
                     (_, false) => None,
                 };
                 warn_if_old(shared, &mut open, peer);
-                if let Err(e) = send_encoded(conn, response, shared.write).await {
+                if let Err(e) = send_encoded(conn, response, shared.write_timeout).await {
                     return Err(rolled_back_on_error(session, e));
                 }
                 continue;
@@ -556,7 +562,7 @@ where
             Ok(Request::Hello { .. }) => (code::MALFORMED, "HELLO was already sent".to_string()),
             Err(e) => (code::MALFORMED, e.to_string()),
         };
-        if let Next::Close = send_error(conn, failed.0, failed.1, shared.write).await? {
+        if let Next::Close = send_error(conn, failed.0, failed.1, shared.write_timeout).await? {
             return Ok(());
         }
     }
@@ -662,10 +668,7 @@ async fn wait_for_frame<F: Fs>(
             (Some(o), Some(after)) if !o.warned => Some(o.since + after),
             _ => None,
         };
-        let wake = match (deadline, warn_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let wake = earliest(deadline, warn_at);
         tokio::select! {
             biased;
             () = closing(shared, in_transaction, Duration::ZERO) => {
@@ -799,25 +802,47 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
-/// Writes `frame` with vectored writes, each waiting at most `limit` to
-/// make progress: what a socket's write timeout does in the thread server
-/// (design 0032 Q3). The slices are the ones the thread server writes.
+/// Writes `frame`, making progress within `limit` as [`Progress`] counts
+/// it: the thread server's `write_within`, awaiting where it waits
+/// (design 0035 Q2 M1). It writes without waiting, with the same system
+/// call, and when the system takes nothing it waits for room or a
+/// [`TICK`], whichever comes first, and tries again: what the system calls
+/// room (half the buffer free on Linux) only wakes it early. The slices
+/// are the ones the thread server writes.
+///
+/// It writes on the socket itself, not through tokio's `try_write`, which
+/// does not try at all until the system has said there is room: the tick
+/// would then try nothing.
 async fn write(conn: &mut Conn, frame: &EncodedFrame, limit: Option<Duration>) -> io::Result<()> {
+    let socket = conn.get_ref();
     let mut sent = Sending::new(frame);
+    let mut clock = Progress::new(limit, frame.len(), Instant::now());
     while let Some(slices) = sent.next_slices() {
-        let socket = conn.get_mut();
-        let wrote = match limit {
-            None => socket.write_vectored(&slices).await,
-            Some(limit) => tokio::time::timeout(limit, socket.write_vectored(&slices))
-                .await
-                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())),
-        }?;
-        if wrote == 0 {
-            return Err(io::ErrorKind::WriteZero.into());
+        match send_now(socket.as_raw_fd(), &slices) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                sent.advance(n);
+                clock.wrote(n, Instant::now());
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                let now = Instant::now();
+                if clock.expired(now) {
+                    return Err(clock.error());
+                }
+                // Tell tokio the system took nothing, so `writable` waits
+                // for it to say there is room again.
+                let _ = socket.try_io(Interest::WRITABLE, || {
+                    Err::<(), _>(io::ErrorKind::WouldBlock.into())
+                });
+                if let Ok(Err(e)) = tokio::time::timeout(clock.wait(now), socket.writable()).await {
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
         }
-        sent.advance(wrote);
     }
-    conn.flush().await
+    Ok(())
 }
 
 /// Sends an `ERROR`. After a code that [`closes`] the connection, it waits
@@ -828,9 +853,7 @@ async fn send_error(
     message: String,
     limit: Option<Duration>,
 ) -> io::Result<Next> {
-    let frame = EncodedFrame::from_frame(error_frame(code, message))
-        .expect("an error message fits in a frame");
-    write(conn, &frame, limit).await?;
+    write(conn, &error_encoded(code, message), limit).await?;
     if closes(code) {
         linger(conn).await;
         Ok(Next::Close)
@@ -890,7 +913,7 @@ async fn frame_failed(conn: &mut Conn, e: FrameError, limit: Option<Duration>) -
 
 /// Tells a client that did not finish its HELLO within `limit` so, with
 /// `0x42`, and closes (design 0032 Q2).
-async fn no_hello(conn: &mut Conn, limit: Option<Duration>, peer: SocketAddr) -> io::Result<()> {
+async fn no_hello(conn: &mut Conn, limit: Duration, peer: SocketAddr) -> io::Result<()> {
     send_error(
         conn,
         code::HANDSHAKE,

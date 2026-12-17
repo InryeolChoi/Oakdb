@@ -1,0 +1,8 @@
+== thread (default --write-timeout 60)
+  stops reading outside a transaction: let go after 60.0 s (oakdb: connection from 127.0.0.1:52377: did not read its response: under 64 KiB went out in 60s)
+  stops reading inside a transaction: let go after 60.0 s (oakdb: connection from 127.0.0.1:52414: did not read its response: under 64 KiB went out in 60s; the open transaction was rolled back and the connection closed); the INSERT was rolled back
+  drips 1 KiB every 0.1 s: still held after 300 s
+== async (default --write-timeout 60)
+  stops reading outside a transaction: let go after 60.0 s (oakdb: connection from 127.0.0.1:52835: did not read its response: under 64 KiB went out in 60s)
+  stops reading inside a transaction: let go after 60.0 s (oakdb: connection from 127.0.0.1:52854: did not read its response: under 64 KiB went out in 60s; the open transaction was rolled back and the connection closed); the INSERT was rolled back
+  drips 1 KiB every 0.1 s: still held after 300 s
