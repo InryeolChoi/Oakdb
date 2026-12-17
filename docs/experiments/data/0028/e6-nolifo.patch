@@ -1,0 +1,11 @@
+--- crates/oakdb-server/src/async_server.rs	2026-12-18 05:23:41
++++ crates/oakdb-server/src/async_server.rs	2026-12-18 05:34:47
+@@ -77,6 +77,8 @@
+         .worker_threads(workers)
+         .max_blocking_threads(workers * 2);
+     tuning.apply(&mut builder);
++    // Experiment E6 (design 0037 G5): no LIFO slot.
++    builder.disable_lifo_slot();
+     let runtime = builder.build()?;
+     if tuning.trace {
+         trace(runtime.handle().clone());

@@ -1,0 +1,31 @@
+--- crates/oakdb-server/src/async_server.rs	2026-12-18 05:23:41
++++ crates/oakdb-server/src/async_server.rs	2026-12-18 05:34:47
+@@ -668,9 +668,6 @@
+         };
+         tokio::select! {
+             biased;
+-            () = closing(shared, in_transaction, Duration::ZERO) => {
+-                return Ok(Wait::ShuttingDown);
+-            }
+             () = sleep_until(wake) => {
+                 warn_if_old(shared, open, peer);
+                 if deadline.is_some_and(|d| Instant::now() >= d) {
+@@ -763,16 +760,12 @@
+     conn: &mut Conn,
+     buf: &mut [u8],
+     idle: Option<Duration>,
+-    in_transaction: bool,
+-    stopped: &mut bool,
++    _in_transaction: bool,
++    _stopped: &mut bool,
+ ) -> io::Result<usize> {
+     let idle_until = idle.and_then(deadline_after);
+     tokio::select! {
+         biased;
+-        () = closing(shared, in_transaction, TICK) => {
+-            *stopped = true;
+-            Err(io::Error::new(io::ErrorKind::TimedOut, SHUTTING_DOWN_MESSAGE))
+-        }
+         () = sleep_until(idle_until) => Err(io::ErrorKind::TimedOut.into()),
+         read = conn.read(buf) => read,
+     }
