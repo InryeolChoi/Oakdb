@@ -1,0 +1,23 @@
+## 28-8 (ticket/28-8-big-result-memory, after) — release, Apple M3, 2026-12-17
+$ big_result_memory direct
+start: rss 2 MB footprint 1 MB
+fill 100k rows                     live   28.1 MB (    +28.1)  peak over start   29.1 MB  allocs  2364414 (>=32K: 1110 = 133.1 MB)  rss 34 MB footprint 33 MB
+1. scan + encode into chunks       live   39.6 MB (    +11.4)  peak over start   11.4 MB  allocs   400746 (>=32K: 0 = 0.0 MB)  rss 45 MB footprint 45 MB
+   frame 11.4 MB in 697 parts
+2. write_encoded (vectored)        live   39.6 MB (     +0.0)  peak over start    0.0 MB  allocs       23 (>=32K: 0 = 0.0 MB)  rss 45 MB footprint 45 MB
+3. drop chunks                     live   28.1 MB (    -11.4)  peak over start    0.0 MB  allocs       42 (>=32K: 0 = 0.0 MB)  rss 45 MB footprint 45 MB
+after 1 s idle: rss 45 MB footprint 45 MB
+after give-back: rss 45 MB footprint 45 MB
+
+$ big_result_memory stages   (execute API, collects rows)
+start: rss 2 MB footprint 1 MB
+fill 100k rows                     live   28.1 MB (    +28.1)  peak over start   29.1 MB  allocs  2364414 (>=32K: 1110 = 133.1 MB)  rss 33 MB footprint 33 MB
+1. execute -> Output::Rows         live   47.7 MB (    +19.5)  peak over start   19.5 MB  allocs   600057 (>=32K: 7 = 6.2 MB)  rss 54 MB footprint 54 MB
+   rows 100000 size_of::<Value>() 32 requested bytes held 19.5 MB
+2. Response::encode -> Frame       live   64.3 MB (    +16.6)  peak over start   25.0 MB  allocs       24 (>=32K: 9 = 33.2 MB)  rss 67 MB footprint 67 MB
+   payload len 11.4 MB capacity 16.6 MB
+3. write_frame (copy + write)      live   64.3 MB (     +0.0)  peak over start   11.4 MB  allocs        4 (>=32K: 1 = 11.4 MB)  rss 67 MB footprint 67 MB
+4. drop rows                       live   44.8 MB (    -19.5)  peak over start    0.0 MB  allocs        3 (>=32K: 0 = 0.0 MB)  rss 67 MB footprint 46 MB
+5. drop frame                      live   28.1 MB (    -36.2)  peak over start    0.0 MB  allocs       22 (>=32K: 0 = 0.0 MB)  rss 67 MB footprint 46 MB
+after 1 s idle: rss 67 MB footprint 46 MB
+after give-back: rss 67 MB footprint 46 MB

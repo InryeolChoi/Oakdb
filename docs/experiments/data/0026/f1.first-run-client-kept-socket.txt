@@ -1,0 +1,21 @@
+F1: SIGTERM while 4 big SELECTs, 1 committed big UPDATE loop and 1 open-transaction big UPDATE run (--async-workers 2, --shutdown-grace 2)
+round 0: exit 0 in 3030.5 ms; readers answered [9, 9, 8, 9] then ["('error', (73, 'server is shutting down'))"]
+  committed UPDATE loop: 2 acked, last ('error', (73, 'server is shutting down')); after restart t.n = [2] rows 100000 -> OK
+  open txn: [(0.073, 'affected', 100000), (2.016, 'error', (73, 'server is shutting down'))]; after restart u.n = [0] -> OK; restart ready 43.6 ms, exit 0
+  log: ### start --io async --async-workers 2 --shutdown-grace 2 at 21:17:01 | SIGTERM received; shutting down (send it again to stop at once) | shutting down: 6 connections, 4 in a transaction; waiting up to 2s for transactions | rolled back 1 open transactions | shut down in 3.0s: 6 connections closed, 1 transactions rolled back
+round 1: exit 0 in 3033.4 ms; readers answered [9, 9, 10, 10] then ["('error', (73, 'server is shutting down'))"]
+  committed UPDATE loop: 2 acked, last ('error', (73, 'server is shutting down')); after restart t.n = [2] rows 100000 -> OK
+  open txn: [(0.076, 'affected', 100000), (2.02, 'error', (73, 'server is shutting down'))]; after restart u.n = [0] -> OK; restart ready 33.2 ms, exit 0
+  log: ### start --io async --async-workers 2 --shutdown-grace 2 at 21:17:06 | SIGTERM received; shutting down (send it again to stop at once) | shutting down: 6 connections, 5 in a transaction; waiting up to 2s for transactions | rolled back 1 open transactions | shut down in 3.0s: 6 connections closed, 1 transactions rolled back
+round 2: exit 0 in 3027.1 ms; readers answered [9, 9, 11, 10] then ["('error', (73, 'server is shutting down'))"]
+  committed UPDATE loop: 2 acked, last ('error', (73, 'server is shutting down')); after restart t.n = [2] rows 100000 -> OK
+  open txn: [(0.051, 'affected', 100000), (2.013, 'error', (73, 'server is shutting down'))]; after restart u.n = [0] -> OK; restart ready 43.9 ms, exit 0
+  log: ### start --io async --async-workers 2 --shutdown-grace 2 at 21:17:10 | SIGTERM received; shutting down (send it again to stop at once) | shutting down: 6 connections, 4 in a transaction; waiting up to 2s for transactions | rolled back 1 open transactions | shut down in 3.0s: 6 connections closed, 1 transactions rolled back
+round 3: exit 0 in 3040.7 ms; readers answered [11, 10, 11, 12] then ["('error', (73, 'server is shutting down'))"]
+  committed UPDATE loop: 3 acked, last ('error', (73, 'server is shutting down')); after restart t.n = [3] rows 100000 -> OK
+  open txn: [(0.026, 'affected', 100000), (2.018, 'error', (73, 'server is shutting down'))]; after restart u.n = [0] -> OK; restart ready 45.7 ms, exit 0
+  log: ### start --io async --async-workers 2 --shutdown-grace 2 at 21:17:15 | SIGTERM received; shutting down (send it again to stop at once) | shutting down: 6 connections, 4 in a transaction; waiting up to 2s for transactions | rolled back 1 open transactions | shut down in 3.0s: 6 connections closed, 1 transactions rolled back
+round 4: exit 0 in 3079.8 ms; readers answered [9, 10, 9, 9] then ["('error', (73, 'server is shutting down'))"]
+  committed UPDATE loop: 2 acked, last ('error', (73, 'server is shutting down')); after restart t.n = [2] rows 100000 -> OK
+  open txn: [(0.055, 'affected', 100000), (2.041, 'error', (73, 'server is shutting down'))]; after restart u.n = [0] -> OK; restart ready 34.8 ms, exit 0
+  log: ### start --io async --async-workers 2 --shutdown-grace 2 at 21:17:19 | SIGTERM received; shutting down (send it again to stop at once) | shutting down: 6 connections, 4 in a transaction; waiting up to 2s for transactions | rolled back 1 open transactions | shut down in 3.1s: 6 connections closed, 1 transactions rolled back

@@ -1,0 +1,21 @@
+# Predictions, written 2026-12-16 21:17:01 before running f1-f4 (only the timing probe ran).
+# Probe: full SELECT (100k rows, 7.3 MB) 21-25 ms; UPDATE of 100k rows 135 ms; of 20k rows 73 ms.
+
+F1 SIGTERM mid offloaded statements (--async-workers 2, --shutdown-grace 2), 5 rounds:
+  - every statement already running finishes and is answered (rows / affected), then each connection gets 0x49.
+  - the open transaction's UPDATE is answered, the connection waits the 2 s grace, then 0x49 and rollback.
+  - exit code 0, in about grace + a little: 2.0-2.3 s. Not past grace + 5 s margin.
+  - after restart: t.n is one value per round, equal to acked or acked+1; u.n all 0.
+F2 vanishing clients (20 each of 5 cases):
+  - the offloaded statement still runs to its end (nothing cancels a spawn_blocking), then the send fails and
+    the session is dropped: transaction rolled back. Server stays up.
+  - canary sees 1 open transaction (itself) before and after: no leaked transaction.
+  - writer to id 7 commits, sees n = 0; t.n stays [0]; 4 seats all usable after each case.
+  - blocking threads come back down within ~10 s of idleness.
+F3 pool of 4 (workers 2) and k = 0/4/16/32 big readers + 2 point readers:
+  - nothing hangs, 0 errors, server threads stay at about 2 workers + 4 blocking + a few (not 16 or 32).
+  - point p99 stays well under one big SELECT (< 5 ms, likely < 1 ms) for every k: point reads never touch the pool.
+  - big SELECT latency grows with k/4 queueing: k=16 about 4x alone (~100 ms), k=32 about 8x (~200 ms).
+  - thread server with k=16 for reference: point p99 a few ms at most (OS time-slices 18 threads on 8 cores).
+F4 SIGKILL during big UPDATE+COMMIT bursts, 10 rounds:
+  - 0 bad rounds: every quarter of t has one n, equal to acked or acked+1, and the log rows match n (atomic).

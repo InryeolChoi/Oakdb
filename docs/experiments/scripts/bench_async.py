@@ -58,7 +58,32 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_network as bn  # noqa: E402
 
-SERVERS = ["threads", "async"]
+# The two sides of the A/B: a name each, and the server it runs from which
+# build. AB_SIDES="before=/other/target/release:async,after=target/release:async"
+# sets them, to set one build's async server against another's (issue
+# #108, design 0034 Q5); the default is ticket 28's threads against async.
+def parse_sides(text):
+    """AB_SIDES as {name: (build path, server kind)}: two sides or none."""
+    sides = {}
+    for side in filter(None, text.split(",")):
+        name, sep, rest = side.partition("=")
+        path, sep2, kind = rest.rpartition(":")
+        if not (name and sep and sep2 and path and kind in ("threads", "async")):
+            sys.exit(f"AB_SIDES: {side!r} is not name=path:threads|async")
+        sides[name] = (path, kind)
+    if len(sides) not in (0, 2):
+        sys.exit(f"AB_SIDES names {len(sides)} sides; an A/B needs two")
+    return sides
+
+
+SIDES = parse_sides(os.environ.get("AB_SIDES", ""))
+SERVERS = list(SIDES) or ["threads", "async"]
+A, B = SERVERS
+
+
+def server_bin(side):
+    """The build a side's server runs from, and its kind."""
+    return SIDES.get(side, (bn.BIN, side))
 CLIENTS = [int(c) for c in os.environ.get("AB_CLIENTS", "1,16,64,512,2000,10000").split(",")]
 IDLE = [0] + CLIENTS
 LOADS = os.environ.get("AB_LOADS", "w1,w2,w3").split(",")
@@ -116,20 +141,21 @@ def ask(server, line):
     return bn.fields(server.stdout.readline())
 
 
-def once(server_kind, load, clients, seed):
+def once(side, load, clients, seed):
     """One round: a fresh server, one load run, the server's counts. With
     every client connected (halfway through the window, or once the server
     counts them all for idle clients), the server's memory and threads are
     read."""
     wl = workload(load)
     wall, mono = time.time(), time.monotonic()
-    row = {"ts": time.strftime("%H:%M:%S"), "server": server_kind, "load": load, "workload": wl, "clients": clients,
+    build, kind = server_bin(side)
+    row = {"ts": time.strftime("%H:%M:%S"), "server": side, "load": load, "workload": wl, "clients": clients,
            "preload": PRELOAD,
            "time_wait_before": time_wait()}
     with tempfile.TemporaryDirectory(prefix="ab-") as d:
         server = subprocess.Popen(
-            [os.path.join(bn.BIN, "net_server"), "--server", server_kind,
-             *(["--async-workers", WORKERS] if server_kind == "async" else []),
+            [os.path.join(build, "net_server"), "--server", kind,
+             *(["--async-workers", WORKERS] if kind == "async" else []),
              "--system", "oak", "--fs", "disk", "--port", "0", "--max-connections", MAX_CONNECTIONS, "--preload", PRELOAD,
              "--hot", HOT, "--data", d],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -251,6 +277,7 @@ def environment(path):
                             sh("sysctl", "-n", "net.inet.ip.portrange.last")) if mac else
         sh("cat", "/proc/sys/net/ipv4/ip_local_port_range"),
         "workers": WORKERS,
+        "sides": ",".join(f"{n}={p}:{k}" for n, (p, k) in SIDES.items()),
         "warmup_s": WARMUP, "window_s": WINDOW, "hold_s": str(HOLD), "preload": PRELOAD,
         "clients": ",".join(map(str, CLIENTS)), "loads": ",".join(LOADS),
         "max_connections": MAX_CONNECTIONS, "profile": bn.PROFILE,
@@ -281,13 +308,13 @@ def run(path, rounds):
         for clients in (IDLE if load == "w3" else CLIENTS):
             for r in range(rounds):
                 order = SERVERS if r % 2 == 0 else SERVERS[::-1]
-                for slot, server_kind in enumerate(order):
-                    if (load, clients, r, server_kind) in skip:
+                for slot, side in enumerate(order):
+                    if (load, clients, r, side) in skip:
                         continue
-                    row = once(server_kind, load, clients, seed=r + 1)
+                    row = once(side, load, clients, seed=r + 1)
                     row.update(kind="ab", round=r, slot=slot)
                     out.write(row)
-                    print(f"{load} clients={clients} round={r} {server_kind}: "
+                    print(f"{load} clients={clients} round={r} {side}: "
                           f"per_second={row.get('per_second', '')} p99_us={row.get('p99_us', '')} "
                           f"rss_mid={row.get('server_rss_kb_mid', '')} "
                           f"connect_failures={row.get('connect_failures', '')} "
@@ -300,8 +327,8 @@ def smoke():
     WARMUP, WINDOW, HOLD, PRELOAD = "0.1", "0.3", 0.3, "200"
     bn.build()
     for load in LOADS + ["w4b2"]:
-        for server_kind in SERVERS:
-            row = once(server_kind, load, 4, seed=1)
+        for side in SERVERS:
+            row = once(side, load, 4, seed=1)
             assert not row.get("failed"), row
             assert row.get("server_csw_run", 0) > 0 and "server_cpu_run_us" in row, row
             if load == "w3":
@@ -312,7 +339,7 @@ def smoke():
             if big(load):
                 assert int(row["big_commits"]) > 0, row
                 assert int(row["big_rows"]) == int(row["big_total"]) * int(PRELOAD), row
-            print(f"smoke {load} {server_kind}: ok", flush=True)
+            print(f"smoke {load} {side}: ok", flush=True)
 
 
 # ---- report ----
@@ -358,19 +385,19 @@ def spread(r):
 
 def compare(rows, load, field, fmt):
     print(f"\n### {load} {field}\n")
-    print("| clients | threads (min–max) | async (min–max) | async ÷ threads | A/A threads (largest) | A/A async (largest) | verdict |")
+    print(f"| clients | {A} (min–max) | {B} (min–max) | {B} ÷ {A} | A/A {A} (largest) | A/A {B} (largest) | verdict |")
     print("|---|---|---|---|---|---|---|")
     for clients in sorted({int(r["clients"]) for r in rows if r["load"] == load}):
-        a = values(rows, "threads", load, clients, field)
-        b = values(rows, "async", load, clients, field)
+        a = values(rows, A, load, clients, field)
+        b = values(rows, B, load, clients, field)
         cell = (lambda xs: f"{fmt(statistics.median(xs))} ({fmt(min(xs))}–{fmt(max(xs))})"
                 if xs else "–")
         ab = ratio(a, b)
-        aa_t, aa_a = aa(rows, "threads", load, clients, field), aa(rows, "async", load, clients, field)
-        noise = max(spread(aa_t), spread(aa_a))
+        aa_a, aa_b = aa(rows, A, load, clients, field), aa(rows, B, load, clients, field)
+        noise = max(spread(aa_a), spread(aa_b))
         verdict = ("–" if ab is None else "difference" if spread(ab) > noise else "within A/A")
         f2 = lambda x: f"{x:.3f}" if x else "–"  # noqa: E731
-        print(f"| {clients} | {cell(a)} | {cell(b)} | {f2(ab)} | {f2(aa_t)} | {f2(aa_a)} | {verdict} |")
+        print(f"| {clients} | {cell(a)} | {cell(b)} | {f2(ab)} | {f2(aa_a)} | {f2(aa_b)} | {verdict} |")
 
 
 def per_request(rows, server, load, clients, field, slot=None):
@@ -386,11 +413,11 @@ def compare_per_request(rows, load):
     for field, fmt in [("server_cpu_run_us", lambda x: f"{x:.1f} µs"),
                        ("server_csw_run", lambda x: f"{x:.3f}")]:
         print(f"\n### {load} {field} per request\n")
-        print("| clients | threads | async | async ÷ threads |")
+        print(f"| clients | {A} | {B} | {B} ÷ {A} |")
         print("|---|---|---|---|")
         for clients in sorted({int(r["clients"]) for r in rows if r["load"] == load}):
-            a = per_request(rows, "threads", load, clients, field)
-            b = per_request(rows, "async", load, clients, field)
+            a = per_request(rows, A, load, clients, field)
+            b = per_request(rows, B, load, clients, field)
             ab = ratio(a, b)
             print(f"| {clients} | {fmt(statistics.median(a)) if a else '–'} | "
                   f"{fmt(statistics.median(b)) if b else '–'} | {f'{ab:.3f}' if ab else '–'} |")
@@ -399,7 +426,7 @@ def compare_per_request(rows, load):
 def per_connection(rows):
     """H1: (RSS with N idle clients − RSS with none) ÷ N, in KB."""
     print("\n### w3 server memory per idle connection (KB)\n")
-    print("| clients | threads | async | async ÷ threads |")
+    print(f"| clients | {A} | {B} | {B} ÷ {A} |")
     print("|---|---|---|---|")
     base = {s: values(rows, s, "w3", 0, "server_rss_kb_mid") for s in SERVERS}
     for clients in sorted({int(r["clients"]) for r in rows if r["load"] == "w3"} - {0}):
@@ -408,15 +435,15 @@ def per_connection(rows):
             xs = values(rows, s, "w3", clients, "server_rss_kb_mid")
             per[s] = ((statistics.median(xs) - statistics.median(base[s])) / clients
                       if xs and base[s] else None)
-        t, a = per["threads"], per["async"]
-        print(f"| {clients} | {t:.1f} | {a:.1f} | {a / t:.3f} |" if t and a else
-              f"| {clients} | {t} | {a} | – |")
+        a, b = per[A], per[B]
+        print(f"| {clients} | {a:.1f} | {b:.1f} | {b / a:.3f} |" if a and b else
+              f"| {clients} | {a} | {b} | – |")
 
 
 def mean_batch(rows):
     """H4: the mean group commit, the engine's commits over its batches."""
     print("\n### w2 mean batch (engine commits ÷ batches)\n")
-    print("| clients | threads | async |")
+    print(f"| clients | {A} | {B} |")
     print("|---|---|---|")
     for clients in sorted({int(r["clients"]) for r in rows if r["load"] == "w2"}):
         cell = []
@@ -436,7 +463,7 @@ def held(rows):
     if not loads or not any(r["load"] == "w1" for r in rows):
         return
     print("\n### w4 point reads' p99 over w1's (same clients, same run)\n")
-    print("| clients | big readers | threads | async |")
+    print(f"| clients | big readers | {A} | {B} |")
     print("|---|---|---|---|")
     for clients in sorted({int(r["clients"]) for r in rows if big(r["load"])}):
         for load in loads:
@@ -464,7 +491,12 @@ def failures(rows):
 
 
 def report(paths):
+    global A, B, SERVERS
     rows = read(paths)
+    # The sides as the CSV names them, in the order they first ran.
+    seen = list(dict.fromkeys(r["server"] for r in rows))
+    if len(seen) == 2:
+        A, B = SERVERS = seen
     us = lambda x: f"{x / 1000:.2f} ms"  # noqa: E731
     per_s = lambda x: f"{x:,.0f}"  # noqa: E731
     for load in ["w1", "w2"]:
