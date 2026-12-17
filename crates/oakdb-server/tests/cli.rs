@@ -644,10 +644,46 @@ fn the_server_logs_a_rollback_when_a_client_stops_reading_inside_a_transaction()
     .unwrap();
     let seen = log_until(&rx, "the open transaction was rolled back");
     assert!(
-        seen.iter()
-            .any(|l| l.contains("sending timed out; the open transaction was rolled back")),
+        seen.iter().any(|l| l.contains(
+            "did not read its response: under 64 KiB went out in 1s; \
+             the open transaction was rolled back"
+        )),
         "{seen:?}"
     );
+    drop(stream);
+}
+
+#[test]
+fn the_server_logs_why_it_cut_off_a_client_that_stops_reading() {
+    // Outside a transaction too, the log says the client did not read,
+    // not only "timed out" (issue #105, design 0035 Q5 P4), on both
+    // servers alike.
+    let (server, rx, _dir) = serve_logging(&["--write-timeout", "1"]);
+    let mut stream = raw_session(server.port);
+    let port = stream.local_addr().unwrap().port();
+    assert_eq!(
+        query_raw(
+            &mut stream,
+            "CREATE TABLE big (id INTEGER PRIMARY KEY, b BLOB)"
+        ),
+        Response::Done
+    );
+    let blob = "ab".repeat(512 * 1024);
+    for id in 0..24 {
+        let sql = format!("INSERT INTO big VALUES ({id}, X'{blob}')");
+        assert_eq!(query_raw(&mut stream, &sql), Response::Affected(1));
+    }
+    write_frame(
+        &mut stream,
+        &Request::Query("SELECT b FROM big".into()).encode(),
+    )
+    .unwrap();
+    let want = format!(
+        "oakdb: connection from 127.0.0.1:{port}: did not read its response: \
+         under 64 KiB went out in 1s"
+    );
+    let seen = log_until(&rx, "did not read its response");
+    assert!(seen.iter().any(|l| l == &want), "want {want:?} in {seen:?}");
     drop(stream);
 }
 

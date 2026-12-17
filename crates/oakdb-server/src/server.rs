@@ -45,9 +45,10 @@ use oakdb::{Db, DbHandle, Stats};
 use oakdb_sql::{Output, Session, SessionOn, SqlError};
 
 use crate::allow::Allowlist;
+use crate::progress::write_within;
 use crate::protocol::{
-    closes, code, error_code, read_frame, write_encoded, write_frame, DecodeError, EncodeError,
-    EncodedFrame, FrameError, Request, Response, RowsEncoder, VERSION,
+    closes, code, error_code, read_frame, DecodeError, EncodeError, EncodedFrame, FrameError,
+    Request, Response, RowsEncoder, VERSION,
 };
 use crate::rlimit::raise_fd_limit;
 
@@ -146,10 +147,11 @@ pub struct Config {
     /// the server answers [`code::HANDSHAKE`] and closes (issue #103,
     /// design 0032 Q1, Q2). `None` or zero: no limit.
     pub handshake_timeout: Option<Duration>,
-    /// How long one write of a response may make no progress, because the
+    /// How long a response may get less than 64 KiB out, because the
     /// client does not read, before the server gives up and closes,
-    /// rolling back an open transaction (design 0032 Q3, Q4). It applies
-    /// inside a transaction and out. `None` or zero: no limit.
+    /// rolling back an open transaction (design 0032 Q3, Q4; design 0035
+    /// Q1). It applies to every response, inside a transaction and out,
+    /// the handshake's too. `None` or zero: no limit.
     pub write_timeout: Option<Duration>,
     /// A transaction this old gets one warning in the log, saying it holds
     /// old pages and conflict records. `None` or zero: no warning.
@@ -240,8 +242,8 @@ pub(crate) struct Shared<F: Fs> {
     pub(crate) stop_logged: AtomicBool,
     pub(crate) idle_in_transaction: Option<Duration>,
     pub(crate) idle: Option<Duration>,
-    pub(crate) handshake: Option<Duration>,
-    pub(crate) write: Option<Duration>,
+    pub(crate) handshake_timeout: Option<Duration>,
+    pub(crate) write_timeout: Option<Duration>,
     pub(crate) long_transaction: Option<Duration>,
     /// The shutdown flag, shared with every [`ShutdownHandle`].
     pub(crate) stop: Arc<Stop>,
@@ -468,8 +470,8 @@ where
                 stop_logged: AtomicBool::new(false),
                 idle_in_transaction: limit(config.idle_in_transaction_timeout),
                 idle: limit(config.idle_timeout),
-                handshake: limit(config.handshake_timeout),
-                write: limit(config.write_timeout),
+                handshake_timeout: limit(config.handshake_timeout),
+                write_timeout: limit(config.write_timeout),
                 long_transaction: limit(config.long_transaction_warning),
                 stop: handle.stop,
                 grace: config.shutdown_grace,
@@ -823,9 +825,7 @@ fn refuse_with(
     code: u8,
     message: String,
 ) {
-    let _ = stream.set_write_timeout(Some(LINGER));
-    let mut writer = &stream;
-    let _ = write_frame(&mut writer, &error_frame(code, message));
+    let _ = write_within(&stream, &error_encoded(code, message), Some(LINGER));
     let _ = stream.shutdown(net::Shutdown::Write);
     let stream = Arc::new(stream);
     if let Some(turn) = Lingering::take(lingering) {
@@ -921,6 +921,11 @@ pub(crate) fn error_frame(code: u8, message: String) -> crate::protocol::Frame {
         .expect("an error message fits in a frame")
 }
 
+/// An `ERROR` frame, ready to send.
+pub(crate) fn error_encoded(code: u8, message: String) -> EncodedFrame {
+    EncodedFrame::from_frame(error_frame(code, message)).expect("an error message fits in a frame")
+}
+
 /// What the connection does after an error.
 enum Next {
     GoOn,
@@ -937,16 +942,21 @@ fn serve_guarded(peer: SocketAddr, stream: &TcpStream, serve: impl FnOnce() -> i
             // The panic hook has printed what happened.
             eprintln!("oakdb: connection from {peer} failed inside the server");
             let message = "the server failed on this connection".to_string();
-            let _ = send_error(stream, code::INTERNAL, message);
+            let _ = send_error(stream, code::INTERNAL, message, Some(LINGER));
         }
     }
 }
 
-/// Sends an `ERROR`. After a code that [`closes`] the connection, it waits
-/// for the client to read it and says to close.
-fn send_error(stream: &TcpStream, code: u8, message: String) -> io::Result<Next> {
-    let mut writer = stream;
-    write_frame(&mut writer, &error_frame(code, message))?;
+/// Sends an `ERROR`, making progress within `limit`. After a code that
+/// [`closes`] the connection, it waits for the client to read it and says
+/// to close.
+fn send_error(
+    stream: &TcpStream,
+    code: u8,
+    message: String,
+    limit: Option<Duration>,
+) -> io::Result<Next> {
+    write_within(stream, &error_encoded(code, message), limit)?;
     if closes(code) {
         linger(stream);
         Ok(Next::Close)
@@ -957,20 +967,17 @@ fn send_error(stream: &TcpStream, code: u8, message: String) -> io::Result<Next>
 
 /// Sends a response, or [`code::RESULT_TOO_LARGE`] if it cannot be sent as
 /// a frame.
-fn send(stream: &TcpStream, response: &Response) -> io::Result<()> {
-    send_encoded(stream, encode(response))
+fn send(stream: &TcpStream, response: &Response, limit: Option<Duration>) -> io::Result<()> {
+    send_encoded(stream, encode(response), limit)
 }
 
-/// Sends an encoded response with vectored writes, each bounded by the
-/// socket's write timeout (design 0032 Q3), or, if it could not be
+/// Sends an encoded response, making progress within `limit` as the
+/// progress clock counts it (design 0035), or, if it could not be
 /// encoded, [`code::RESULT_TOO_LARGE`].
-fn send_encoded(stream: &TcpStream, encoded: Encoded) -> io::Result<()> {
+fn send_encoded(stream: &TcpStream, encoded: Encoded, limit: Option<Duration>) -> io::Result<()> {
     match encoded {
-        Ok(frame) => {
-            let mut writer = stream;
-            write_encoded(&mut writer, &frame)
-        }
-        Err(e) => send_error(stream, code::RESULT_TOO_LARGE, e.message).map(|_| ()),
+        Ok(frame) => write_within(stream, &frame, limit),
+        Err(e) => send_error(stream, code::RESULT_TOO_LARGE, e.message, limit).map(|_| ()),
     }
 }
 
@@ -1018,11 +1025,11 @@ fn linger(stream: &TcpStream) {
 }
 
 /// What to do after a frame could not be read.
-fn frame_failed(stream: &TcpStream, e: FrameError) -> io::Result<()> {
+fn frame_failed(stream: &TcpStream, e: FrameError, limit: Option<Duration>) -> io::Result<()> {
     match e {
-        FrameError::Empty => send_error(stream, code::MALFORMED, e.to_string()).map(|_| ()),
+        FrameError::Empty => send_error(stream, code::MALFORMED, e.to_string(), limit).map(|_| ()),
         FrameError::TooLarge(_) => {
-            send_error(stream, code::FRAME_TOO_LARGE, e.to_string()).map(|_| ())
+            send_error(stream, code::FRAME_TOO_LARGE, e.to_string(), limit).map(|_| ())
         }
         // The client left, mid-frame or with an error: nobody to tell.
         FrameError::Truncated => Ok(()),
@@ -1039,14 +1046,13 @@ pub(crate) fn timed_out(e: &io::Error) -> bool {
     )
 }
 
-/// The socket's read and write timeouts, set only when they change. The
-/// wait for a frame's first byte and the reads of its rest both wake every
-/// [`TICK`], so a statement usually sets no option at all; the write
-/// timeout is set only when the limit changes.
+/// The socket's read timeout, set only when it changes. The wait for a
+/// frame's first byte and the reads of its rest both wake every [`TICK`],
+/// so a statement usually sets no option at all. Writes use no timeout of
+/// the socket's: the progress clock keeps their time (design 0035 Q3).
 struct Timeouts<'s> {
     stream: &'s TcpStream,
     read: Option<Duration>,
-    write: Option<Duration>,
 }
 
 impl Timeouts<'_> {
@@ -1057,13 +1063,13 @@ impl Timeouts<'_> {
         }
         Ok(())
     }
+}
 
-    fn write(&mut self, t: Option<Duration>) -> io::Result<()> {
-        if t != self.write {
-            self.stream.set_write_timeout(t)?;
-            self.write = t;
-        }
-        Ok(())
+/// The earlier of two optional times; `None` is never.
+pub(crate) fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -1089,17 +1095,15 @@ enum Wait {
 fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io::Result<()> {
     stream.set_nodelay(true)?;
     let mut reader = BufReader::new(stream);
-    let mut timeouts = Timeouts {
-        stream,
-        read: None,
-        write: None,
-    };
+    let mut timeouts = Timeouts { stream, read: None };
 
     // The handshake, waited for as any frame is, so a shutdown reaches a
     // client that has not said HELLO yet too. The whole HELLO has one
     // deadline, so a client dripping a byte at a time meets it too
     // (design 0032 Q1).
-    let hello_by = shared.handshake.and_then(deadline_after);
+    let hello_by = shared.handshake_timeout.and_then(deadline_after);
+    // Only a deadline can run out, so the limit is there when it is used.
+    let hello_limit = shared.handshake_timeout.unwrap_or_default();
     let left = || hello_by.map(|by| by.saturating_duration_since(Instant::now()));
     match wait_for_frame(
         shared,
@@ -1112,7 +1116,7 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
     )? {
         Wait::Ready => {}
         Wait::Closed => return Ok(()),
-        Wait::Idle => return no_hello(stream, shared.handshake, peer),
+        Wait::Idle => return no_hello(stream, hello_limit, peer),
         Wait::ShuttingDown => return shut(shared, stream, None),
     }
     let mut rest = Rest::new(shared, &mut reader, &mut timeouts, None, false).until(hello_by);
@@ -1121,9 +1125,9 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
         Ok(None) => return Ok(()),
         Err(FrameError::Io(_)) if rest.shut => return shut(shared, stream, None),
         Err(FrameError::Io(e)) if timed_out(&e) => {
-            return no_hello(stream, shared.handshake, peer);
+            return no_hello(stream, hello_limit, peer);
         }
-        Err(e) => return frame_failed(stream, e),
+        Err(e) => return frame_failed(stream, e, shared.write_timeout),
     };
     let refused = match Request::decode(frame) {
         Ok(Request::Hello { version: VERSION }) => None,
@@ -1133,22 +1137,24 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
         Err(DecodeError::BadMagic) => Some("not an Oakdb client".to_string()),
         _ => Some("the first frame must be HELLO".to_string()),
     };
+    // Every response, the handshake's too, makes progress within the
+    // write limit (design 0035 Q5 P2).
     if let Some(message) = refused {
-        return send_error(stream, code::HANDSHAKE, message).map(|_| ());
+        return send_error(stream, code::HANDSHAKE, message, shared.write_timeout).map(|_| ());
     }
     if shared.shutting_down(false) {
         return shut(shared, stream, None);
     }
-    send(stream, &Response::Ready { version: VERSION })?;
+    send(
+        stream,
+        &Response::Ready { version: VERSION },
+        shared.write_timeout,
+    )?;
 
     // Dropped however this function ends, unwinding included: that rolls
     // an open transaction back (design 0025 Q1).
     let mut session = Session::new(&*shared.db);
     let mut open: Option<Open> = None;
-    // A response that makes no progress for this long, because the client
-    // does not read, ends the connection, inside a transaction or out
-    // (design 0032 Q3).
-    timeouts.write(shared.write)?;
     loop {
         let in_transaction = session.in_transaction();
         let idle = if in_transaction {
@@ -1181,7 +1187,7 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
             Err(FrameError::Io(e)) if timed_out(&e) => {
                 return idled(stream, session, idle, peer);
             }
-            Err(e) => return frame_failed(stream, e),
+            Err(e) => return frame_failed(stream, e, shared.write_timeout),
         };
         let failed = match Request::decode(frame) {
             Ok(Request::Query(sql)) => {
@@ -1195,7 +1201,11 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
                     (_, false) => None,
                 };
                 warn_if_old(shared, &mut open, peer);
-                if let Err(e) = send_encoded(stream, encoded) {
+                // A response that gets under 64 KiB out within the write
+                // limit, because the client does not read, ends the
+                // connection, inside a transaction or out (design 0032
+                // Q3, design 0035 Q1).
+                if let Err(e) = send_encoded(stream, encoded, shared.write_timeout) {
                     return Err(rolled_back_on_error(session, e));
                 }
                 continue;
@@ -1204,7 +1214,7 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
             Ok(Request::Hello { .. }) => (code::MALFORMED, "HELLO was already sent".to_string()),
             Err(e) => (code::MALFORMED, e.to_string()),
         };
-        if let Next::Close = send_error(stream, failed.0, failed.1)? {
+        if let Next::Close = send_error(stream, failed.0, failed.1, shared.write_timeout)? {
             return Ok(());
         }
     }
@@ -1239,10 +1249,7 @@ fn wait_for_frame<F: Fs>(
             (Some(o), Some(after)) if !o.warned => Some(o.since + after),
             _ => None,
         };
-        let wake = match (deadline, warn_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let wake = earliest(deadline, warn_at);
         // A timeout of zero is refused, so at least a millisecond. With
         // nothing due before the next tick the timeout stays TICK, so
         // waiting on sets no option again.
@@ -1318,10 +1325,7 @@ impl<'a, 'r, 's, F: Fs> Rest<'a, 'r, 's, F> {
 
 impl<F: Fs> Read for Rest<'_, '_, '_, F> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let idle_until = match (self.idle.and_then(deadline_after), self.until) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let idle_until = earliest(self.idle.and_then(deadline_after), self.until);
         loop {
             let now = Instant::now();
             let stop_at = self
@@ -1338,10 +1342,7 @@ impl<F: Fs> Read for Rest<'_, '_, '_, F> {
             if idle_until.is_some_and(|at| now >= at) {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            let wake = match (idle_until, stop_at) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            let wake = earliest(idle_until, stop_at);
             // As in `wait_for_frame`: at least a millisecond, and TICK when
             // nothing is due sooner, so a statement sets no option again.
             let timeout = match wake {
@@ -1381,21 +1382,16 @@ pub(crate) fn warn_if_old<F: Fs>(shared: &Shared<F>, open: &mut Option<Open>, pe
 /// Ends `session` for a connection that failed on a write, and says in
 /// the error, which [`serve_guarded`] logs, whether that rolled a
 /// transaction back: a client that stops reading a large result is cut off
-/// by the write timeout, and the operator should see what it lost
-/// (review S5).
+/// by the write limit, and the operator should see what it lost (review
+/// S5). The error itself says why the write failed (design 0035 Q5 P4).
 pub(crate) fn rolled_back_on_error<H: DbHandle>(session: SessionOn<H>, e: io::Error) -> io::Error {
     if !session.in_transaction() {
         return e;
     }
     drop(session);
-    let what = if timed_out(&e) {
-        "sending timed out".to_string()
-    } else {
-        e.to_string()
-    };
     io::Error::new(
         e.kind(),
-        format!("{what}; the open transaction was rolled back and the connection closed"),
+        format!("{e}; the open transaction was rolled back and the connection closed"),
     )
 }
 
@@ -1409,22 +1405,21 @@ fn idled<F: Fs>(
 ) -> io::Result<()> {
     let (code, message) = idle_error(session, idle, peer);
     // Whatever half-frame was read is dropped with the connection.
-    let _ = stream.set_write_timeout(Some(LINGER));
-    send_error(stream, code, message).map(|_| ())
+    send_error(stream, code, message, Some(LINGER)).map(|_| ())
 }
 
 /// Tells a client that did not finish its HELLO within `limit` so, with
 /// [`code::HANDSHAKE`], and closes (design 0032 Q2). The write waits at
 /// most [`LINGER`]: a client this slow may not read either.
-fn no_hello(stream: &TcpStream, limit: Option<Duration>, peer: SocketAddr) -> io::Result<()> {
-    let _ = stream.set_write_timeout(Some(LINGER));
-    send_error(stream, code::HANDSHAKE, no_hello_message(limit, peer)).map(|_| ())
+fn no_hello(stream: &TcpStream, limit: Duration, peer: SocketAddr) -> io::Result<()> {
+    let message = no_hello_message(limit, peer);
+    send_error(stream, code::HANDSHAKE, message, Some(LINGER)).map(|_| ())
 }
 
 /// Logs a HELLO that did not come within `limit`, and says what to tell
 /// the client.
-pub(crate) fn no_hello_message(limit: Option<Duration>, peer: SocketAddr) -> String {
-    let secs = limit.unwrap_or_default().as_secs_f64();
+pub(crate) fn no_hello_message(limit: Duration, peer: SocketAddr) -> String {
+    let secs = limit.as_secs_f64();
     eprintln!("oakdb: {peer} did not finish its HELLO within {secs}s; closed");
     format!("no HELLO within {secs}s; the connection closed")
 }
@@ -1467,8 +1462,8 @@ fn shut<F: Fs>(
     session: Option<Session<'_, F>>,
 ) -> io::Result<()> {
     shut_session(shared, session);
-    let _ = stream.set_write_timeout(Some(LINGER));
-    send_error(stream, code::SHUTTING_DOWN, SHUTTING_DOWN_MESSAGE.into()).map(|_| ())
+    let message = SHUTTING_DOWN_MESSAGE.into();
+    send_error(stream, code::SHUTTING_DOWN, message, Some(LINGER)).map(|_| ())
 }
 
 /// Ends the session of a connection the shutdown closes, rolling back what
@@ -1588,8 +1583,8 @@ pub(crate) mod tests {
             stop_logged: AtomicBool::new(false),
             idle_in_transaction: None,
             idle: None,
-            handshake: None,
-            write: None,
+            handshake_timeout: None,
+            write_timeout: None,
             long_transaction: None,
             stop: Arc::default(),
             grace: Duration::ZERO,
@@ -1707,8 +1702,8 @@ pub(crate) mod tests {
             stop_logged: AtomicBool::new(false),
             idle_in_transaction: None,
             idle: None,
-            handshake: None,
-            write: None,
+            handshake_timeout: None,
+            write_timeout: None,
             long_transaction: None,
             stop: Arc::default(),
             grace: Duration::ZERO,

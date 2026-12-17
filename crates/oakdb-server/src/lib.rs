@@ -5,6 +5,7 @@ pub mod allow;
 mod async_server;
 pub mod cli;
 pub mod client;
+mod progress;
 pub mod protocol;
 #[doc(hidden)]
 pub mod rlimit;

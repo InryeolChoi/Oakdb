@@ -363,9 +363,9 @@ fn header(len: u32, command: u8) -> [u8; 5] {
 pub const SLICES_PER_WRITE: usize = 64;
 
 /// Writes `frame` with vectored writes, each up to [`SLICES_PER_WRITE`]
-/// slices, until all of it is written, then flushes. `write` is the one
-/// write call: a socket's write timeout bounds each one, as
-/// [`write_frame`]'s `write_all` was bounded (design 0032 Q3).
+/// slices, until all of it is written, then flushes: for any writer, a
+/// buffer or a client's socket. The servers write the same slices with
+/// the write limit's progress clock instead (design 0035).
 pub fn write_encoded(w: &mut impl Write, frame: &EncodedFrame) -> io::Result<()> {
     let mut sent = Sending::new(frame);
     while let Some(slices) = sent.next_slices() {
