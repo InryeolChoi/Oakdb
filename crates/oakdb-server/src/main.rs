@@ -39,8 +39,8 @@ serve
                            HELLO this many seconds after it came, with
                            ERROR 0x42 (default 10, 0 for never)
   --write-timeout <s>      close a connection, rolling back its transaction,
-                           when a response makes no progress for this many
-                           seconds because the client does not read
+                           when under 64 KiB of a response goes out in this
+                           many seconds because the client does not read
                            (default 60, 0 for never; keep it a few seconds
                            or more)
   --warn-transaction-age <s>
