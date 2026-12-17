@@ -11,9 +11,10 @@
 //! each length against what is left, so no input makes it panic.
 
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
+use std::ops::ControlFlow;
 
-use oakdb_sql::{Output, SqlError, TransactionError, Value};
+use oakdb_sql::{Output, Row, RowSink, SqlError, TransactionError, Value};
 
 /// What a `HELLO` starts with, so the server can tell an Oakdb client from
 /// anything else that knocks.
@@ -301,6 +302,294 @@ pub fn write_frame(w: &mut impl Write, frame: &Frame) -> io::Result<()> {
     bytes.extend_from_slice(&frame.payload);
     w.write_all(&bytes)?;
     w.flush()
+}
+
+/// The largest piece an [`EncodedFrame`] holds a SELECT's rows in: small
+/// enough that the allocator serves it from blocks it reuses, well under
+/// the 32 KiB from which macOS keeps freed blocks resident (experiment
+/// 0025, finding E; design 0036 Q2 C).
+pub const CHUNK_LEN: usize = 16 * 1024;
+
+/// A frame ready to send: its header and its data in parts, sent with
+/// vectored writes so the parts are never copied into one block (design
+/// 0036 Q2 C). [`EncodedFrame::len`] is the frame's whole length on the
+/// wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedFrame {
+    header: [u8; 5],
+    parts: Vec<Vec<u8>>,
+}
+
+impl EncodedFrame {
+    /// The frame `frame`, its data one part, not copied. Fails if it is
+    /// over the limit.
+    pub fn from_frame(frame: Frame) -> Result<Self, EncodeError> {
+        let len = frame_len(&frame).ok_or_else(|| EncodeError::too_large(frame.payload.len()))?;
+        Ok(EncodedFrame {
+            header: header(len, frame.command),
+            parts: vec![frame.payload],
+        })
+    }
+
+    /// The frame's data, in the parts it is held in.
+    pub fn parts(&self) -> impl Iterator<Item = &[u8]> {
+        self.parts.iter().map(Vec::as_slice)
+    }
+
+    /// The header and the parts, in the order they are sent.
+    pub fn slices(&self) -> impl Iterator<Item = &[u8]> {
+        std::iter::once(&self.header[..]).chain(self.parts())
+    }
+
+    /// The bytes on the wire: header and data.
+    pub fn len(&self) -> usize {
+        self.slices().map(<[u8]>::len).sum()
+    }
+
+    /// Never: a frame has at least its header.
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+}
+
+/// A frame's header: its length field and command byte.
+fn header(len: u32, command: u8) -> [u8; 5] {
+    let l = len.to_be_bytes();
+    [l[0], l[1], l[2], l[3], command]
+}
+
+/// How many slices one vectored write is given at most: far under any
+/// system's `IOV_MAX`, and enough that a 16 MiB frame takes few writes.
+pub const SLICES_PER_WRITE: usize = 64;
+
+/// Writes `frame` with vectored writes, each up to [`SLICES_PER_WRITE`]
+/// slices, until all of it is written, then flushes. `write` is the one
+/// write call: a socket's write timeout bounds each one, as
+/// [`write_frame`]'s `write_all` was bounded (design 0032 Q3).
+pub fn write_encoded(w: &mut impl Write, frame: &EncodedFrame) -> io::Result<()> {
+    let mut sent = Sending::new(frame);
+    while let Some(slices) = sent.next_slices() {
+        let n = match w.write_vectored(&slices) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        sent.advance(n);
+    }
+    w.flush()
+}
+
+/// How far an [`EncodedFrame`] is written: which slice, and how far into
+/// it. Both servers write through it, so they send the same bytes.
+pub struct Sending<'a> {
+    slices: Vec<&'a [u8]>,
+    at: usize,
+    into: usize,
+}
+
+impl<'a> Sending<'a> {
+    /// Nothing of `frame` written yet.
+    pub fn new(frame: &'a EncodedFrame) -> Self {
+        Sending {
+            slices: frame.slices().filter(|s| !s.is_empty()).collect(),
+            at: 0,
+            into: 0,
+        }
+    }
+
+    /// The next slices to write, at most [`SLICES_PER_WRITE`], or `None`
+    /// once all is written.
+    pub fn next_slices(&self) -> Option<Vec<IoSlice<'a>>> {
+        if self.at >= self.slices.len() {
+            return None;
+        }
+        let end = (self.at + SLICES_PER_WRITE).min(self.slices.len());
+        let mut out = Vec::with_capacity(end - self.at);
+        out.push(IoSlice::new(&self.slices[self.at][self.into..]));
+        out.extend(
+            self.slices[self.at + 1..end]
+                .iter()
+                .map(|s| IoSlice::new(s)),
+        );
+        Some(out)
+    }
+
+    /// Counts `n` more bytes written.
+    pub fn advance(&mut self, mut n: usize) {
+        while n > 0 {
+            let left = self.slices[self.at].len() - self.into;
+            if n < left {
+                self.into += n;
+                return;
+            }
+            n -= left;
+            self.at += 1;
+            self.into = 0;
+        }
+    }
+}
+
+/// Encodes a SELECT's answer as its rows are read, into a `ROWS` frame
+/// whose bytes are the ones [`Response::encode`] gives for the same rows
+/// (issue #109, design 0036 Q1 D, Q2 C). The rows go into
+/// [`CHUNK_LEN`]-byte chunks, which never grow or move, so no row is held
+/// as a [`Value`] past its turn and no block larger than a chunk is taken
+/// (one with many long column names aside).
+///
+/// The moment the data passes the frame limit it lets go of everything
+/// it wrote and stops the scan, instead of building the whole result
+/// first (12-17 design sweep, N3): [`RowsEncoder::finish`] then gives the
+/// error, whose message is the one `encode` gives.
+#[derive(Debug, Default)]
+pub struct RowsEncoder {
+    /// The column count, the names, and room for the row count.
+    head: Vec<u8>,
+    /// The rows' values.
+    chunks: Vec<Vec<u8>>,
+    /// Bytes of data so far: the head and the chunks.
+    len: usize,
+    rows: u64,
+    /// Whether the columns came: the statement was a SELECT.
+    started: bool,
+    failed: Option<EncodeError>,
+}
+
+impl RowsEncoder {
+    /// An encoder that has been given nothing.
+    pub fn new() -> Self {
+        RowsEncoder::default()
+    }
+
+    /// Whether a SELECT gave it its columns.
+    pub fn started(&self) -> bool {
+        self.started
+    }
+
+    /// Bytes it holds now, for tests that check it lets go.
+    pub fn held(&self) -> usize {
+        self.head.capacity() + self.chunks.iter().map(Vec::capacity).sum::<usize>()
+    }
+
+    /// The frame, or why it cannot be sent.
+    pub fn finish(mut self) -> Result<EncodedFrame, EncodeError> {
+        if let Some(e) = self.failed {
+            return Err(e);
+        }
+        let rows = u32::try_from(self.rows).map_err(|_| EncodeError {
+            message: format!("the row count {} does not fit its length field", self.rows),
+        })?;
+        let len = u32::try_from(self.len + 1)
+            .ok()
+            .filter(|len| *len <= MAX_FRAME_LEN)
+            .ok_or_else(|| EncodeError::too_large(self.len))?;
+        let at = self.head.len() - 4;
+        self.head[at..].copy_from_slice(&rows.to_be_bytes());
+        let mut parts = Vec::with_capacity(self.chunks.len() + 1);
+        parts.push(self.head);
+        parts.append(&mut self.chunks);
+        Ok(EncodedFrame {
+            header: header(len, command::ROWS),
+            parts,
+        })
+    }
+
+    /// Fails with `e`, letting go of what was written.
+    fn fail(&mut self, e: EncodeError) -> ControlFlow<()> {
+        self.head = Vec::new();
+        self.chunks = Vec::new();
+        self.failed = Some(e);
+        ControlFlow::Break(())
+    }
+
+    /// Appends `bytes` to the chunks, starting a new one when the last is
+    /// full.
+    fn put(&mut self, mut bytes: &[u8]) {
+        self.len += bytes.len();
+        while !bytes.is_empty() {
+            let chunk = match self.chunks.last_mut() {
+                Some(chunk) if chunk.len() < CHUNK_LEN => chunk,
+                _ => {
+                    self.chunks.push(Vec::with_capacity(CHUNK_LEN));
+                    self.chunks.last_mut().expect("just pushed")
+                }
+            };
+            let n = bytes.len().min(CHUNK_LEN - chunk.len());
+            chunk.extend_from_slice(&bytes[..n]);
+            bytes = &bytes[n..];
+        }
+    }
+
+    fn put_value(&mut self, value: &Value) -> Result<(), EncodeError> {
+        match value {
+            Value::Null => self.put(&[NULL]),
+            Value::Integer(i) => {
+                self.put(&[INTEGER]);
+                self.put(&i.to_be_bytes());
+            }
+            Value::Text(s) => {
+                self.put(&[TEXT]);
+                self.put(&len32(s.len(), "text length")?);
+                self.put(s.as_bytes());
+            }
+            Value::Blob(b) => {
+                self.put(&[BLOB]);
+                self.put(&len32(b.len(), "blob length")?);
+                self.put(b);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RowSink for RowsEncoder {
+    fn columns(&mut self, names: &[String]) {
+        self.started = true;
+        let mut head = Vec::new();
+        let written = put_len::<u16>(&mut head, names.len(), "column count").and_then(|()| {
+            for name in names {
+                put_len::<u16>(&mut head, name.len(), "column name")?;
+                head.extend_from_slice(name.as_bytes());
+            }
+            Ok(())
+        });
+        if let Err(e) = written {
+            let _ = self.fail(e);
+            return;
+        }
+        // The row count, known at the end.
+        head.extend_from_slice(&[0; 4]);
+        self.len = head.len();
+        self.head = head;
+    }
+
+    fn row(&mut self, row: Row<'_>) -> ControlFlow<()> {
+        if self.failed.is_some() {
+            return ControlFlow::Break(());
+        }
+        for value in row.values() {
+            if let Err(e) = self.put_value(value) {
+                return self.fail(e);
+            }
+        }
+        self.rows += 1;
+        // Where `Response::encode` looks, so the message is the same.
+        if self.len >= MAX_FRAME_LEN as usize {
+            let e = EncodeError::too_large(self.len);
+            return self.fail(e);
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+/// `len` as a big-endian u32, or why it does not fit: the message
+/// [`put_len`] gives.
+fn len32(len: usize, what: &'static str) -> Result<[u8; 4], EncodeError> {
+    u32::try_from(len)
+        .map(u32::to_be_bytes)
+        .map_err(|_| EncodeError {
+            message: format!("the {what} {len} does not fit its length field"),
+        })
 }
 
 /// The length field of `frame`, or `None` if it is over the limit.

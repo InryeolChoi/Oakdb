@@ -2,6 +2,7 @@
 //! docs/experiments/0025-big-result-memory.md (issue #109, ticket 28-8).
 //!
 //!     cargo run --release -p oakdb-server --example big_result_memory -- stages
+//!     cargo run --release -p oakdb-server --example big_result_memory -- direct
 //!     cargo run --release -p oakdb-server --example big_result_memory -- repeat 50
 //!     cargo run --release -p oakdb-server --example big_result_memory -- noisy 50
 //!     cargo run --release -p oakdb-server --example big_result_memory -- server 50
@@ -10,7 +11,11 @@
 //! byte texts, then `SELECT id, v FROM t`. A counting allocator gives the
 //! live and peak heap bytes and the number of allocations; `ps` gives RSS.
 //!
-//! - `stages`: one SELECT, step by step as the server runs it.
+//! - `stages`: one SELECT, step by step as the server ran it before
+//!   ticket 28-8: rows collected, encoded, then copied behind a header.
+//! - `direct`: one SELECT as the server runs it since ticket 28-8 (design
+//!   0036 Q1 D, Q2 C): rows encoded into 16 KiB chunks as they are read,
+//!   then written with vectored writes.
 //! - `repeat N`: N SELECTs one after another on one thread.
 //! - `noisy N`: the same, while 8 threads run point lookups (as in W4).
 //! - `execute-only N`: N SELECTs, the rows dropped without encoding
@@ -33,7 +38,7 @@ use std::time::Duration;
 
 use oakdb::Db;
 use oakdb_server::client::Client;
-use oakdb_server::protocol::{write_frame, Response};
+use oakdb_server::protocol::{write_encoded, write_frame, Response, RowsEncoder};
 use oakdb_server::server::{Config, Server};
 use oakdb_sql::{Output, Session, Value};
 
@@ -187,6 +192,7 @@ fn main() {
     report("fill 100k rows", m);
     match mode {
         "stages" => stages(&db),
+        "direct" => direct(&db),
         "repeat" => repeat(&db, n, false),
         "noisy" => repeat(&db, n, true),
         "server" => server(db, n),
@@ -244,6 +250,26 @@ fn stages(db: &Db) {
     report("4. drop rows", m);
     drop(frame);
     report("5. drop frame", m);
+}
+
+fn direct(db: &Db) {
+    let mut s = Session::new(db);
+    let m = mark();
+    let mut rows = RowsEncoder::new();
+    let prepared = s.prepare("SELECT id, v FROM t").unwrap();
+    s.start_prepared_into(prepared, &mut rows).wait().unwrap();
+    let frame = rows.finish().unwrap();
+    report("1. scan + encode into chunks", m);
+    println!(
+        "   frame {} in {} parts",
+        mb(frame.len()),
+        frame.parts().count()
+    );
+    let m2 = mark();
+    write_encoded(&mut io::sink(), &frame).unwrap();
+    report("2. write_encoded (vectored)", m2);
+    drop(frame);
+    report("3. drop chunks", m2);
 }
 
 fn repeat(db: &Db, n: usize, noisy: bool) {
