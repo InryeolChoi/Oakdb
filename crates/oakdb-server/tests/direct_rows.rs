@@ -201,3 +201,61 @@ proptest! {
         }
     }
 }
+
+/// A socket takes as much of a write as it has room for, often less than
+/// asked and across the slices' edges (review S1 of PR #113). A writer
+/// that takes at most `step` bytes a call, from however many slices, must
+/// still get every byte, in order.
+struct Trickle {
+    out: Vec<u8>,
+    step: usize,
+}
+
+impl std::io::Write for Trickle {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(self.step);
+        self.out.extend_from_slice(&buf[..n]);
+        Ok(n)
+    }
+
+    fn write_vectored(&mut self, bufs: &[std::io::IoSlice<'_>]) -> std::io::Result<usize> {
+        let mut n = 0;
+        for buf in bufs {
+            let take = buf.len().min(self.step - n);
+            self.out.extend_from_slice(&buf[..take]);
+            n += take;
+            if n == self.step {
+                break;
+            }
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn short_writes_across_the_chunks_edges_send_every_byte() {
+    let columns = vec!["id".to_string(), "v".to_string()];
+    let rows: Vec<Vec<Value>> = (0..300)
+        .map(|i| vec![Value::Integer(i), Value::Blob(vec![i as u8; 997])])
+        .collect();
+    let want = old_bytes(&columns, &rows).unwrap();
+    let mut encoder = RowsEncoder::new();
+    encoder.columns(&columns);
+    for row in &rows {
+        let _ = encoder.row(Row::new(row, &[0, 1]));
+    }
+    let encoded = encoder.finish().unwrap();
+    assert!(encoded.parts().count() > 2, "the rows span several chunks");
+    for step in [1, 7, CHUNK_LEN - 1, CHUNK_LEN + 3] {
+        let mut w = Trickle {
+            out: Vec::new(),
+            step,
+        };
+        write_encoded(&mut w, &encoded).unwrap();
+        assert!(w.out == want, "step {step}: the bytes differ");
+    }
+}

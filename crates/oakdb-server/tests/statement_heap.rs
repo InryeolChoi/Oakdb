@@ -270,3 +270,39 @@ fn a_result_past_the_limit_stops_being_encoded_when_it_passes() {
         assert_eq!(command, command::ROWS);
     }
 }
+
+/// An answer just under the frame limit takes about 1 024 chunks: the
+/// lists that hold them must not grow into a block of 32 KiB or more
+/// either (review S2 of PR #113), so H12 holds up to the limit.
+#[test]
+fn an_answer_just_under_the_limit_takes_no_big_block() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    // 16 540 rows of 1000-byte texts: 1 024 chunks, just under 16 MiB.
+    fill(dir.path(), 16_540, 1000);
+    let thread_dir = tempfile::tempdir().unwrap();
+    let async_dir = tempfile::tempdir().unwrap();
+    for (to, io) in [(&thread_dir, Io::Thread), (&async_dir, Io::Async)] {
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), to.path().join(entry.file_name())).unwrap();
+        }
+        let addr = start(to.path(), io);
+        let mut s = said_hello(addr);
+        ask_without_allocating(&mut s, "SELECT id FROM t WHERE id = 1");
+        thread::sleep(Duration::from_millis(100));
+
+        let window = Window::open();
+        let (answer, command, _) = ask_without_allocating(&mut s, "SELECT * FROM t");
+        thread::sleep(Duration::from_millis(100));
+        let seen = window.close();
+
+        assert_eq!(command, command::ROWS, "{io:?}: the answer fits");
+        assert!(answer > 16_760_000, "{io:?}: an answer of {answer} bytes");
+        assert_eq!(
+            seen.big_blocks, 0,
+            "{io:?}: {} blocks of 32 KiB or more, the largest {} bytes",
+            seen.big_blocks, seen.largest
+        );
+    }
+}

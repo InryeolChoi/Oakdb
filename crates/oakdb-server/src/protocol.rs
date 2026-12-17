@@ -392,7 +392,14 @@ impl<'a> Sending<'a> {
     /// Nothing of `frame` written yet.
     pub fn new(frame: &'a EncodedFrame) -> Self {
         Sending {
-            slices: frame.slices().filter(|s| !s.is_empty()).collect(),
+            // Sized once: grown by doubling, the list of a frame near the
+            // limit (about 1 024 slices) became a block of 32 KiB (review
+            // S2 of PR #113).
+            slices: {
+                let mut slices = Vec::with_capacity(frame.slices().count());
+                slices.extend(frame.slices().filter(|s| !s.is_empty()));
+                slices
+            },
             at: 0,
             into: 0,
         }
@@ -510,6 +517,12 @@ impl RowsEncoder {
             let chunk = match self.chunks.last_mut() {
                 Some(chunk) if chunk.len() < CHUNK_LEN => chunk,
                 _ => {
+                    if self.chunks.is_empty() {
+                        // Room for every chunk a frame can have, so the
+                        // list never grows into a big block either.
+                        self.chunks
+                            .reserve_exact(MAX_FRAME_LEN as usize / CHUNK_LEN + 1);
+                    }
                     self.chunks.push(Vec::with_capacity(CHUNK_LEN));
                     self.chunks.last_mut().expect("just pushed")
                 }
