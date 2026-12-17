@@ -46,8 +46,8 @@ use oakdb_sql::{Output, Session, SessionOn, SqlError};
 
 use crate::allow::Allowlist;
 use crate::protocol::{
-    closes, code, error_code, read_frame, write_frame, DecodeError, FrameError, Request, Response,
-    VERSION,
+    closes, code, error_code, read_frame, write_encoded, write_frame, DecodeError, EncodeError,
+    EncodedFrame, FrameError, Request, Response, RowsEncoder, VERSION,
 };
 use crate::rlimit::raise_fd_limit;
 
@@ -958,12 +958,43 @@ fn send_error(stream: &TcpStream, code: u8, message: String) -> io::Result<Next>
 /// Sends a response, or [`code::RESULT_TOO_LARGE`] if it cannot be sent as
 /// a frame.
 fn send(stream: &TcpStream, response: &Response) -> io::Result<()> {
-    match response.encode() {
+    send_encoded(stream, encode(response))
+}
+
+/// Sends an encoded response with vectored writes, each bounded by the
+/// socket's write timeout (design 0032 Q3), or, if it could not be
+/// encoded, [`code::RESULT_TOO_LARGE`].
+fn send_encoded(stream: &TcpStream, encoded: Encoded) -> io::Result<()> {
+    match encoded {
         Ok(frame) => {
             let mut writer = stream;
-            write_frame(&mut writer, &frame)
+            write_encoded(&mut writer, &frame)
         }
         Err(e) => send_error(stream, code::RESULT_TOO_LARGE, e.message).map(|_| ()),
+    }
+}
+
+/// A response's frame, ready to send, or why it cannot be sent.
+pub(crate) type Encoded = Result<EncodedFrame, EncodeError>;
+
+/// `response` encoded, its data not copied.
+pub(crate) fn encode(response: &Response) -> Encoded {
+    response.encode().and_then(EncodedFrame::from_frame)
+}
+
+/// The response to a statement that came to `result`, a SELECT's rows
+/// having gone to `rows` as they were read (issue #109, design 0036 Q1
+/// D): its frame if the statement succeeded, or else the error, what
+/// `rows` made thrown away unsent. Both servers answer through it, so they
+/// send the same bytes.
+pub(crate) fn answer<F: Fs>(
+    shared: &Shared<F>,
+    result: Result<Output, SqlError>,
+    rows: RowsEncoder,
+) -> Encoded {
+    match result {
+        Ok(_) if rows.started() => rows.finish(),
+        result => encode(&respond(shared, result)),
     }
 }
 
@@ -1154,7 +1185,7 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
         };
         let failed = match Request::decode(frame) {
             Ok(Request::Query(sql)) => {
-                let response = run(shared, &mut session, &sql);
+                let encoded = run(shared, &mut session, &sql);
                 open = match (open, session.in_transaction()) {
                     (None, true) => Some(Open {
                         since: Instant::now(),
@@ -1164,7 +1195,7 @@ fn serve<F: Fs>(shared: &Shared<F>, stream: &TcpStream, peer: SocketAddr) -> io:
                     (_, false) => None,
                 };
                 warn_if_old(shared, &mut open, peer);
-                if let Err(e) = send(stream, &response) {
+                if let Err(e) = send_encoded(stream, encoded) {
                     return Err(rolled_back_on_error(session, e));
                 }
                 continue;
@@ -1450,13 +1481,19 @@ pub(crate) fn shut_session<F: Fs, H: DbHandle>(shared: &Shared<F>, session: Opti
     shared.closed.fetch_add(1, Ordering::AcqRel);
 }
 
-/// Runs one statement on the connection's session and makes its response.
-fn run<F: Fs>(shared: &Shared<F>, session: &mut Session<'_, F>, sql: &str) -> Response {
+/// Runs one statement on the connection's session and encodes its
+/// response, a SELECT's rows as they are read.
+fn run<F: Fs>(shared: &Shared<F>, session: &mut Session<'_, F>, sql: &str) -> Encoded {
     #[cfg(test)]
     if sql == tests::PANIC {
         panic!("a bug in the server (planted by the test)");
     }
-    respond(shared, session.execute(sql))
+    let mut rows = RowsEncoder::new();
+    let result = match session.prepare(sql) {
+        Ok(prepared) => session.start_prepared_into(prepared, &mut rows).wait(),
+        Err(e) => Err(e),
+    };
+    answer(shared, result, rows)
 }
 
 /// The response to a statement that came to `result`, logging once that

@@ -39,6 +39,7 @@ mod planner;
 mod session;
 
 use std::fmt;
+use std::ops::ControlFlow;
 
 use oakdb::fs::Fs;
 use oakdb::Db;
@@ -111,6 +112,46 @@ pub enum Output {
     Affected(u64),
     /// The statement produced nothing to show (CREATE TABLE).
     Done,
+}
+
+/// Where a SELECT's rows go when they are not to be collected into
+/// [`Output::Rows`] (issue #109, design 0036 Q1 D): a server encodes each
+/// row into its response as it is read, so the rows are never all held as
+/// [`Value`]s at once. [`SessionOn::start_prepared_into`] takes one.
+///
+/// The columns come once, before any row; then each row the SELECT finds,
+/// in the order [`Output::Rows`] would hold them. A statement that fails
+/// part way has sent some rows already: the caller throws away what it
+/// made of them and reports the error.
+pub trait RowSink {
+    /// The names of the selected columns.
+    fn columns(&mut self, names: &[String]);
+
+    /// One row. [`ControlFlow::Break`] stops the scan: the statement ends
+    /// as if no rows were left, and the sink says why it stopped.
+    fn row(&mut self, row: Row<'_>) -> ControlFlow<()>;
+}
+
+/// One row a SELECT found, lent to a [`RowSink`]: the selected values of
+/// a row read from the table, without copying them out.
+#[derive(Debug, Clone, Copy)]
+pub struct Row<'a> {
+    values: &'a [Value],
+    selected: &'a [usize],
+}
+
+impl<'a> Row<'a> {
+    /// The row whose values are `values[i]` for each `i` in `selected`,
+    /// in that order. Panics, when read, if an index is out of bounds.
+    pub fn new(values: &'a [Value], selected: &'a [usize]) -> Self {
+        Row { values, selected }
+    }
+
+    /// The values, one per selected column, in order.
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &'a Value> + 'a {
+        let values = self.values;
+        self.selected.iter().map(move |&i| &values[i])
+    }
 }
 
 /// A value stored in, or read from, a column.

@@ -13,7 +13,7 @@ use oakdb::{CommitTicket, Db, DbHandle, TxnOn};
 use crate::error::TransactionError;
 use crate::parser::{self, Command, Statement};
 use crate::{catalog, executor, planner};
-use crate::{Output, SqlError};
+use crate::{Output, RowSink, SqlError};
 
 /// Runs SQL statements one after another, and keeps a transaction open
 /// between them from BEGIN to COMMIT or ROLLBACK. Outside a transaction
@@ -114,7 +114,24 @@ impl<H: DbHandle> SessionOn<H> {
     /// Runs a statement [`SessionOn::prepare`] parsed, as
     /// [`SessionOn::start`] runs its text.
     pub fn start_prepared(&mut self, prepared: Prepared) -> Pending {
-        match self.run(prepared.0) {
+        match self.run(prepared.0, None) {
+            Ok(pending) => pending,
+            Err(e) => Pending::done(Err(e)),
+        }
+    }
+
+    /// Runs `prepared` as [`SessionOn::start_prepared`] does, except that
+    /// a SELECT hands its column names and rows to `sink` as it reads
+    /// them, instead of collecting them: its answer is `Output::Rows` with
+    /// no columns and no rows (issue #109, design 0036 Q1 D). Any other
+    /// statement leaves `sink` alone and answers as before.
+    ///
+    /// The answer still decides: on an error, what the sink got is to be
+    /// thrown away. A SELECT on its own ends with the same check a commit
+    /// makes, so a stopped engine fails it after its rows were sent to the
+    /// sink.
+    pub fn start_prepared_into(&mut self, prepared: Prepared, sink: &mut dyn RowSink) -> Pending {
+        match self.run(prepared.0, Some(sink)) {
             Ok(pending) => pending,
             Err(e) => Pending::done(Err(e)),
         }
@@ -184,7 +201,11 @@ impl<H: DbHandle> SessionOn<H> {
         Some(table)
     }
 
-    fn run(&mut self, command: Command) -> Result<Pending, SqlError> {
+    fn run(
+        &mut self,
+        command: Command,
+        sink: Option<&mut dyn RowSink>,
+    ) -> Result<Pending, SqlError> {
         Ok(match command {
             Command::Begin => {
                 if self.txn.is_some() {
@@ -208,9 +229,9 @@ impl<H: DbHandle> SessionOn<H> {
                 Pending::done(Ok(Output::Done))
             }
             Command::Run(statement) => match &mut self.txn {
-                Some(txn) => Pending::done(executor::apply(txn, statement)),
+                Some(txn) => Pending::done(executor::apply_into(txn, statement, sink)),
                 None => {
-                    let (output, ticket) = executor::start(self.db.clone(), statement)?;
+                    let (output, ticket) = executor::start(self.db.clone(), statement, sink)?;
                     Pending::committing(ticket, output, Ends::Statement)
                 }
             },

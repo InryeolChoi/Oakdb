@@ -45,13 +45,13 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 
 use crate::protocol::{
-    closes, code, data_len, write_frame, DecodeError, EncodeError, Frame, FrameError, Request,
-    Response, FIRST_READ, VERSION,
+    closes, code, data_len, DecodeError, EncodedFrame, Frame, FrameError, Request, Response,
+    RowsEncoder, Sending, FIRST_READ, VERSION,
 };
 use crate::server::{
-    deadline_after, error_frame, idle_error, no_hello_message, read_off, respond,
-    rolled_back_on_error, shut_session, timed_out, warn_if_old, Lingering, Open, Shared, Slot,
-    LINGER, SHUTTING_DOWN_MESSAGE, TICK,
+    answer, deadline_after, encode, error_frame, idle_error, no_hello_message, read_off,
+    rolled_back_on_error, shut_session, timed_out, warn_if_old, Encoded, Lingering, Open, Shared,
+    Slot, LINGER, SHUTTING_DOWN_MESSAGE, TICK,
 };
 
 /// A connection: the socket, read through a buffer. Writes go straight
@@ -160,7 +160,9 @@ fn refuse(lingering: &Arc<AtomicUsize>, stream: TcpStream, code: u8, message: St
     let turn = Lingering::take(lingering);
     tokio::spawn(async move {
         let mut conn = BufReader::new(stream);
-        let _ = write(&mut conn, &error_frame(code, message), Some(LINGER)).await;
+        let frame = EncodedFrame::from_frame(error_frame(code, message))
+            .expect("an error message fits in a frame");
+        let _ = write(&mut conn, &frame, Some(LINGER)).await;
         let _ = conn.get_mut().shutdown().await;
         match turn {
             Some(turn) => {
@@ -345,15 +347,17 @@ where
 }
 
 /// Runs one statement on the connection's session and encodes its
-/// response. The task awaits the commit, and the worker serves other
-/// connections meanwhile (design 0030 Q3).
+/// response, a SELECT's rows as they are read (design 0036 Q1 D). The task
+/// awaits the commit, and the worker serves other connections meanwhile
+/// (design 0030 Q3).
 ///
 /// A statement that touches one key at most runs on this worker, as it
 /// takes less than handing it over would. Any other may read many rows,
 /// and would hold the worker, and every connection waiting for it, as
 /// long as it runs (benchmark 0014 §9). It runs on a thread of the
 /// blocking pool instead, the session going with it and coming back, and
-/// its response is encoded there too (issue #108, design 0034 Q1, Q2, Q4).
+/// its rows are encoded there as they are read (issue #108, design 0034
+/// Q1, Q2, Q4).
 async fn run<F>(shared: &Shared<F>, session: &mut OwnedSession<F>, sql: &str) -> Encoded
 where
     F: Fs + 'static,
@@ -364,11 +368,12 @@ where
     }
     let prepared = match session.prepare(sql) {
         Ok(prepared) => prepared,
-        Err(e) => return respond(shared, Err(e)).encode(),
+        Err(e) => return answer(shared, Err(e), RowsEncoder::new()),
     };
     if session.touches_one_key(&prepared) {
-        let answer = session.start_prepared(prepared);
-        return respond(shared, answer.await).encode();
+        let mut rows = RowsEncoder::new();
+        let pending = session.start_prepared_into(prepared, &mut rows);
+        return answer(shared, pending.await, rows);
     }
     #[cfg(test)]
     let planted = sql == tests::PANIC_OFF_THE_WORKER;
@@ -388,22 +393,21 @@ where
     // Q1).
     let stand_in = OwnedSession::new(Arc::clone(&shared.db));
     let mut taken = std::mem::replace(session, stand_in);
-    let (taken, answer) = off_the_worker(move || {
+    let (taken, pending, rows) = off_the_worker(move || {
         #[cfg(test)]
         if planted {
             panic!("a bug in the server (planted by the test)");
         }
-        let answer = taken.start_prepared(prepared);
-        (taken, answer)
+        let mut rows = RowsEncoder::new();
+        let pending = taken.start_prepared_into(prepared, &mut rows);
+        (taken, pending, rows)
     })
     .await;
     *session = taken;
-    let response = respond(shared, answer.await);
-    off_the_worker(move || response.encode()).await
+    // The rows are encoded by now; what is left is a commit to await, if
+    // the statement wrote, and the frame's header.
+    answer(shared, pending.await, rows)
 }
-
-/// A response's frame, or why it cannot be sent.
-type Encoded = Result<Frame, EncodeError>;
 
 /// Runs `f` on a thread of the runtime's blocking pool and waits for it
 /// without holding the worker. A panic in `f` goes on here.
@@ -579,23 +583,23 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
-/// Writes `frame`, each write of the socket waiting at most `limit` to
-/// make progress: what a socket's write timeout does in the thread server.
-async fn write(conn: &mut Conn, frame: &Frame, limit: Option<Duration>) -> io::Result<()> {
-    let mut bytes = Vec::new();
-    write_frame(&mut bytes, frame)?;
-    let mut rest = bytes.as_slice();
-    while !rest.is_empty() {
+/// Writes `frame` with vectored writes, each waiting at most `limit` to
+/// make progress: what a socket's write timeout does in the thread server
+/// (design 0032 Q3). The slices are the ones the thread server writes.
+async fn write(conn: &mut Conn, frame: &EncodedFrame, limit: Option<Duration>) -> io::Result<()> {
+    let mut sent = Sending::new(frame);
+    while let Some(slices) = sent.next_slices() {
+        let socket = conn.get_mut();
         let wrote = match limit {
-            None => conn.write(rest).await,
-            Some(limit) => tokio::time::timeout(limit, conn.write(rest))
+            None => socket.write_vectored(&slices).await,
+            Some(limit) => tokio::time::timeout(limit, socket.write_vectored(&slices))
                 .await
                 .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())),
         }?;
         if wrote == 0 {
             return Err(io::ErrorKind::WriteZero.into());
         }
-        rest = &rest[wrote..];
+        sent.advance(wrote);
     }
     conn.flush().await
 }
@@ -608,7 +612,9 @@ async fn send_error(
     message: String,
     limit: Option<Duration>,
 ) -> io::Result<Next> {
-    write(conn, &error_frame(code, message), limit).await?;
+    let frame = EncodedFrame::from_frame(error_frame(code, message))
+        .expect("an error message fits in a frame");
+    write(conn, &frame, limit).await?;
     if closes(code) {
         linger(conn).await;
         Ok(Next::Close)
@@ -620,7 +626,7 @@ async fn send_error(
 /// Sends a response, or [`code::RESULT_TOO_LARGE`] if it cannot be sent as
 /// a frame.
 async fn send(conn: &mut Conn, response: &Response, limit: Option<Duration>) -> io::Result<()> {
-    send_encoded(conn, response.encode(), limit).await
+    send_encoded(conn, encode(response), limit).await
 }
 
 /// Writes an encoded response, or, if it could not be encoded, 0x44.
