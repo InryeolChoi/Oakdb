@@ -77,7 +77,56 @@ pub(crate) fn runtime(workers: Option<usize>, tuning: Tuning) -> io::Result<Runt
         .worker_threads(workers)
         .max_blocking_threads(workers * 2);
     tuning.apply(&mut builder);
-    builder.build()
+    let runtime = builder.build()?;
+    if tuning.trace {
+        trace(runtime.handle().clone());
+    }
+    Ok(runtime)
+}
+
+/// `OAKDB_TOKIO_TRACE=1` (design 0037 E5): a thread that looks at the
+/// runtime every millisecond and, each second, logs how deep the shared
+/// queue was, how busy the workers were and how often they parked. Only
+/// tokio's stable metrics. It lives until the process ends: an experiment
+/// tool, not for a server that keeps running.
+fn trace(handle: tokio::runtime::Handle) {
+    let spawned = std::thread::Builder::new()
+        .name("oakdb tokio trace".into())
+        .spawn(move || {
+            let metrics = handle.metrics();
+            let workers = metrics.num_workers();
+            let busy = |m: &tokio::runtime::RuntimeMetrics| -> Duration {
+                (0..workers).map(|w| m.worker_total_busy_duration(w)).sum()
+            };
+            let parks = |m: &tokio::runtime::RuntimeMetrics| -> u64 {
+                (0..workers).map(|w| m.worker_park_count(w)).sum()
+            };
+            loop {
+                let (start, busy_from, parks_from) =
+                    (Instant::now(), busy(&metrics), parks(&metrics));
+                let (mut samples, mut sum, mut max, mut nonzero) = (0u64, 0u64, 0usize, 0u64);
+                while start.elapsed() < Duration::from_secs(1) {
+                    let depth = metrics.global_queue_depth();
+                    samples += 1;
+                    sum += depth as u64;
+                    max = max.max(depth);
+                    nonzero += u64::from(depth > 0);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let took = start.elapsed().as_secs_f64();
+                eprintln!(
+                    "oakdb: tokio trace: global_queue_mean={:.1} global_queue_max={max} \
+                     global_queue_nonzero={:.3} busy_workers={:.2} parks_per_s={:.0}",
+                    sum as f64 / samples.max(1) as f64,
+                    nonzero as f64 / samples.max(1) as f64,
+                    (busy(&metrics) - busy_from).as_secs_f64() / took,
+                    (parks(&metrics) - parks_from) as f64 / took,
+                );
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("oakdb: could not start the tokio trace: {e}");
+    }
 }
 
 /// Hidden knobs for the tail-latency investigation (issue #95, design 0037
@@ -95,6 +144,9 @@ pub(crate) struct Tuning {
     /// for, which steers it to performance or efficiency cores. Ignored
     /// elsewhere.
     pub(crate) qos: Option<Qos>,
+    /// `OAKDB_TOKIO_TRACE=1`: log the runtime's queue and workers each
+    /// second (design 0037 E5).
+    pub(crate) trace: bool,
 }
 
 /// A macOS QoS class, as `OAKDB_TOKIO_QOS` names it.
@@ -149,6 +201,7 @@ impl Tuning {
     const EVENT_INTERVAL: &'static str = "OAKDB_TOKIO_EVENT_INTERVAL";
     const GLOBAL_QUEUE_INTERVAL: &'static str = "OAKDB_TOKIO_GLOBAL_QUEUE_INTERVAL";
     const QOS: &'static str = "OAKDB_TOKIO_QOS";
+    const TRACE: &'static str = "OAKDB_TOKIO_TRACE";
 
     /// The knobs in this process's environment.
     pub(crate) fn from_env() -> Result<Tuning, String> {
@@ -167,10 +220,12 @@ impl Tuning {
         }
         let or_default = |v: Option<u32>| v.map_or("default".to_string(), |v| v.to_string());
         Some(format!(
-            "OAKDB_TOKIO knobs for an experiment: event_interval={} global_queue_interval={} qos={}",
+            "OAKDB_TOKIO knobs for an experiment: event_interval={} global_queue_interval={} qos={} \
+             trace={}",
             or_default(self.event_interval),
             or_default(self.global_queue_interval),
             self.qos.map_or("default", Qos::name),
+            u8::from(self.trace),
         ))
     }
 
@@ -217,10 +272,16 @@ pub(crate) fn tuning_from(get: impl Fn(&str) -> Option<String>) -> Result<Tuning
                 })?,
         ),
     };
+    let trace = match get(Tuning::TRACE).as_deref() {
+        None | Some("0") => false,
+        Some("1") => true,
+        Some(v) => return Err(format!("{}={v:?}: expected 0 or 1", Tuning::TRACE)),
+    };
     Ok(Tuning {
         event_interval: count(Tuning::EVENT_INTERVAL)?,
         global_queue_interval: count(Tuning::GLOBAL_QUEUE_INTERVAL)?,
         qos,
+        trace,
     })
 }
 
@@ -1001,6 +1062,7 @@ mod tests {
             ("OAKDB_TOKIO_EVENT_INTERVAL", "7"),
             ("OAKDB_TOKIO_GLOBAL_QUEUE_INTERVAL", "61"),
             ("OAKDB_TOKIO_QOS", "user-interactive"),
+            ("OAKDB_TOKIO_TRACE", "1"),
         ])
         .unwrap();
         assert_eq!(
@@ -1009,13 +1071,15 @@ mod tests {
                 event_interval: Some(7),
                 global_queue_interval: Some(61),
                 qos: Some(Qos::UserInteractive),
+                trace: true,
             }
         );
         let line = tuning.describe().unwrap();
         assert!(
             line.contains("event_interval=7")
                 && line.contains("global_queue_interval=61")
-                && line.contains("qos=user-interactive"),
+                && line.contains("qos=user-interactive")
+                && line.contains("trace=1"),
             "{line}"
         );
         for (name, qos) in [
@@ -1038,6 +1102,7 @@ mod tests {
             ("OAKDB_TOKIO_GLOBAL_QUEUE_INTERVAL", "0"),
             ("OAKDB_TOKIO_GLOBAL_QUEUE_INTERVAL", "seven"),
             ("OAKDB_TOKIO_QOS", "fast"),
+            ("OAKDB_TOKIO_TRACE", "yes"),
         ] {
             let err = knobs(&[(var, bad)]).unwrap_err();
             assert!(
@@ -1058,6 +1123,7 @@ mod tests {
                 event_interval: Some(1),
                 global_queue_interval: Some(1),
                 qos: None,
+                trace: false,
             },
         )
         .unwrap();

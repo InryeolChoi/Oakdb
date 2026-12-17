@@ -818,4 +818,27 @@ fn a_set_tokio_knob_is_logged_by_the_async_server_only() {
     let logged = err.contains("OAKDB_TOKIO") && err.contains("event_interval=7");
     assert_eq!(logged, IO_FLAG == "async", "{err}");
 }
+
+/// `OAKDB_TOKIO_TRACE=1` makes the async server log its runtime's queue and
+/// workers each second (design 0037 E5); the thread server ignores it.
+#[test]
+fn the_tokio_trace_logs_each_second_on_the_async_server_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = oakdb()
+        .args(["serve", "--io", IO_FLAG, "--port", "0", "--data"])
+        .arg(dir.path())
+        .env("OAKDB_TOKIO_TRACE", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _port = port_of(&first_line(&mut child));
+    thread::sleep(Duration::from_millis(2500));
+    let _ = child.kill();
+    let _ = child.wait();
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
+    let traced = err.contains("tokio trace: global_queue_mean=") && err.contains("parks_per_s=");
+    assert_eq!(traced, IO_FLAG == "async", "{err}");
+}
 }

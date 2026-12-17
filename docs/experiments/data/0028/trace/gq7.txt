@@ -1,0 +1,2 @@
+start 05:26:06 load={ 2.93 3.93 4.35 } power=Now drawing from 'AC Power'
+per_second=218676.7 p50_us=6016.0 p99_us=27136.0 

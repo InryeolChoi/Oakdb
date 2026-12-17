@@ -1,0 +1,2 @@
+port=60990
+stopped clean=true connections=0 rolled_back=0 took_ms=1
