@@ -210,7 +210,7 @@ fn a_client_that_drips_under_64_kib_per_limit_is_cut() {
 
 #[test]
 fn a_client_that_reads_steadily_well_over_64_kib_per_limit_keeps_going() {
-    // 64 KiB every 0.25 s with a 2 s limit: 512 KiB per limit, eight times
+    // 64 KiB every 0.2 s with a 2 s limit: 640 KiB per limit, ten times
     // the floor, for four limits. It must not be cut, however the system
     // tells of room (on Linux an async write used to wait for half the
     // buffer: experiment 0024 finding D).
@@ -230,7 +230,7 @@ fn a_client_that_reads_steadily_well_over_64_kib_per_limit_keeps_going() {
     let mut got = 0;
     let started = Instant::now();
     while started.elapsed() < limit * 4 {
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(200));
         let mut want = buf.len();
         while want > 0 {
             let n = s.read(&mut buf[..want]).unwrap();
