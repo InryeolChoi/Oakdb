@@ -57,9 +57,11 @@ The tail-latency investigation (issue #95, design 0037) adds:
                      pushed toward the efficiency cores)
     env=KEY=VALUE    a variable for the server, as many as needed
                      (the hidden OAKDB_TOKIO_* knobs, design 0037 Q5)
-  - before each round, a wait until the load average is under
-    AB_MAX_LOAD (3) and TIME_WAIT under AB_MAX_TIME_WAIT (2 000), for
-    at most 10 minutes (else the round is marked failed);
+  - on request, a wait before each round until the load average is
+    under AB_MAX_LOAD and TIME_WAIT under AB_MAX_TIME_WAIT, for at most
+    10 minutes (else the round is marked failed). Off unless one of the
+    two is set (the other then defaults to 3 or 2 000), so older commands
+    run as they did; `gate_wait_s` is empty when it is off;
   - columns for how evenly the clients were served (client_p1,
     client_p50, thread_min, thread_max, client_hist), the server's
     involuntary context switches, the load generator's context switches,
@@ -162,6 +164,9 @@ FIELDS = ["kind", "ts", "round", "slot", "server", "load", "workload", "clients"
           "load_nivcsw", "load_workers", "server_workers", "load_bg", "server_env", "power",
           "gate_wait_s", "server_runnable_run_us", "server_rcpu_run_us", "server_pcore_run_us",
           "load_runnable_us", "load_rcpu_us", "load_pcore_us", "client_hist"]
+# The quiet gate is opt-in (PR #112 review B2): a 4-vCPU runner's load
+# average after 2 000 thread clients would hold every later round.
+GATE = "AB_MAX_LOAD" in os.environ or "AB_MAX_TIME_WAIT" in os.environ
 MAX_LOAD = float(os.environ.get("AB_MAX_LOAD", "3"))
 MAX_TIME_WAIT = int(os.environ.get("AB_MAX_TIME_WAIT", "2000"))
 GATE_MAX_S = 600
@@ -178,8 +183,10 @@ def power():
 def quiet():
     """Waits until the machine is quiet enough for a round (design 0037
     Q6): load average under AB_MAX_LOAD and TIME_WAIT under
-    AB_MAX_TIME_WAIT. Returns the seconds waited, or None if it never got
-    there."""
+    AB_MAX_TIME_WAIT. Returns the seconds waited, None if it never got
+    there, or "" if the gate is off."""
+    if not GATE:
+        return ""
     began = time.monotonic()
     while os.getloadavg()[0] >= MAX_LOAD or time_wait() >= MAX_TIME_WAIT:
         if time.monotonic() - began > GATE_MAX_S:
@@ -320,6 +327,14 @@ def once(side, load, clients, seed):
 class Writer:
     def __init__(self, path):
         new = not os.path.exists(path) or os.path.getsize(path) == 0
+        if not new:
+            # Appending to a CSV of other columns would shift every field
+            # (PR #112 review S3).
+            with open(path, newline="") as f:
+                header = next(csv.reader(f), [])
+            if header != FIELDS:
+                sys.exit(f"{path} has other columns than this script writes; "
+                         "write to another file")
         self.file = open(path, "a", newline="")
         self.csv = csv.DictWriter(self.file, FIELDS, extrasaction="ignore")
         if new:

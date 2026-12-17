@@ -820,12 +820,13 @@ impl SchedUsage {
 #[repr(C)]
 struct RusageInfoV6 {
     ri_uuid: [u8; 16],
-    /// `ri_user_time` up to `ri_interval_max_phys_footprint`: 33 counts.
-    before_runnable: [u64; 33],
+    /// `ri_user_time` up to `ri_interval_max_phys_footprint`: 34 counts.
+    before_runnable: [u64; 34],
     ri_runnable_time: u64,
     ri_flags: u64,
     ri_user_ptime: u64,
     ri_system_ptime: u64,
+    /// `ri_pinstructions` to the end, 9 reserved counts included.
     rest: [u64; 18],
 }
 
@@ -1562,6 +1563,19 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::sync::mpsc;
+
+    /// PR #112 review B1: the struct was 8 bytes short, so the kernel wrote
+    /// past it and `runnable` read `ri_interval_max_phys_footprint`. The
+    /// numbers are the SDK's `sizeof` and `offsetof`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rusage_info_v6_is_laid_out_as_the_sdk_says() {
+        assert_eq!(std::mem::size_of::<RusageInfoV6>(), 464);
+        assert_eq!(std::mem::offset_of!(RusageInfoV6, ri_runnable_time), 288);
+        assert_eq!(std::mem::offset_of!(RusageInfoV6, ri_flags), 296);
+        assert_eq!(std::mem::offset_of!(RusageInfoV6, ri_user_ptime), 304);
+        assert_eq!(std::mem::offset_of!(RusageInfoV6, ri_system_ptime), 312);
+    }
 
     /// Issue #97: a server that let a client in and never answered kept
     /// the load generator waiting forever. A handshake that times out is

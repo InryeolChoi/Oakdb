@@ -37,15 +37,13 @@ jobs:
           ulimit -n
           cat /proc/sys/kernel/threads-max /proc/sys/net/ipv4/ip_local_port_range
           nproc
-      # Design 0037 E1: the machine-quiet gate is off, since a shared
-      # runner's load average says little of this job.
+      # Design 0037 E1. The machine-quiet gate stays off (its default),
+      # since a shared runner's load average says little of this job.
       - name: Tail E1
         if: inputs.what == 'tail'
         env:
           AB_CLIENTS: 16,512,2000
           AB_LOADS: w1
-          AB_MAX_LOAD: '1000'
-          AB_MAX_TIME_WAIT: '1000000'
         run: |
           ulimit -n 65536
           python3 docs/experiments/scripts/bench_async.py run tail-linux.csv 6 --force
