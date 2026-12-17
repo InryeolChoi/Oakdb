@@ -1,0 +1,115 @@
+# 2026-12-16 12:45:22 Apple M3 macOS 27.0.1, base fa29390 + crates/oakdb-server/examples/big_result_memory.rs, release
+
+## stages
+start: rss 2 MB footprint 1 MB
+fill 100k rows                     live   28.1 MB (    +28.1)  peak over start   29.1 MB  allocs  2364412 (>=32K: 1110 = 133.1 MB)  rss 33 MB footprint 33 MB
+1. execute -> Output::Rows         live   50.8 MB (    +22.7)  peak over start   30.4 MB  allocs   600054 (>=32K: 8 = 12.5 MB)  rss 70 MB footprint 71 MB
+   rows 100000 size_of::<Value>() 32 requested bytes held 22.7 MB
+2. Response::encode -> Frame       live   67.5 MB (    +16.6)  peak over start   25.0 MB  allocs       24 (>=32K: 9 = 33.2 MB)  rss 83 MB footprint 84 MB
+   payload len 11.4 MB capacity 16.6 MB
+3. write_frame (copy + write)      live   67.5 MB (     +0.0)  peak over start   11.4 MB  allocs        4 (>=32K: 1 = 11.4 MB)  rss 83 MB footprint 84 MB
+4. drop rows                       live   44.8 MB (    -22.7)  peak over start    0.0 MB  allocs        3 (>=32K: 0 = 0.0 MB)  rss 83 MB footprint 63 MB
+5. drop frame                      live   28.1 MB (    -39.3)  peak over start    0.0 MB  allocs       22 (>=32K: 0 = 0.0 MB)  rss 83 MB footprint 63 MB
+   REGION TYPE                        SIZE     SIZE     SIZE     SIZE     SIZE     SIZE     SIZE    COUNT (non-coalesced) 
+   Malloc Large (empty)              21.9M    15.5M    15.5M       0K       0K       0K       0K        5         see MALLOC ZONE table below
+   Malloc Small                      44.0M    38.6M    32.0M       0K       0K       0K       0K       13         see MALLOC ZONE table below
+   Malloc Small (empty)              40.0M    24.1M    11.4M       0K       0K       0K       0K       10         see MALLOC ZONE table below
+   Malloc Tiny                       4096K      64K      64K       0K       0K       0K       0K        1         see MALLOC ZONE table below
+   DefaultMallocZone_0x1034b8000      89.1M      63.3M      44.0M         0K      13723      26.9M      17.1M     39%      25
+after 1 s idle: rss 83 MB footprint 63 MB
+after give-back: rss 83 MB footprint 63 MB
+
+## repeat 50
+start: rss 2 MB footprint 1 MB
+fill 100k rows                     live   28.1 MB (    +28.1)  peak over start   29.1 MB  allocs  2364412 (>=32K: 1110 = 133.1 MB)  rss 34 MB footprint 33 MB
+after SELECT #1                    live   28.1 MB (     +0.0)  peak over start   47.7 MB  allocs   600077 (>=32K: 18 = 57.2 MB)  rss 83 MB footprint 64 MB
+after SELECT #10                   live   28.1 MB (     +0.0)  peak over start   47.7 MB  allocs  6000754 (>=32K: 180 = 571.6 MB)  rss 135 MB footprint 117 MB
+after SELECT #20                   live   28.1 MB (     +0.0)  peak over start   47.7 MB  allocs 12001504 (>=32K: 360 = 1143.2 MB)  rss 190 MB footprint 173 MB
+after SELECT #30                   live   28.1 MB (     +0.0)  peak over start   47.7 MB  allocs 18002255 (>=32K: 540 = 1714.8 MB)  rss 233 MB footprint 217 MB
+after SELECT #40                   live   28.1 MB (     +0.0)  peak over start   47.7 MB  allocs 24003006 (>=32K: 720 = 2286.4 MB)  rss 263 MB footprint 248 MB
+after SELECT #50                   live   28.1 MB (     +0.0)  peak over start   47.7 MB  allocs 30003757 (>=32K: 900 = 2858.1 MB)  rss 294 MB footprint 280 MB
+   REGION TYPE                        SIZE     SIZE     SIZE     SIZE     SIZE     SIZE     SIZE    COUNT (non-coalesced) 
+   Malloc Large (empty)             806.1M   219.7M   219.7M       0K       0K       0K       0K      201         see MALLOC ZONE table below
+   Malloc Small                      60.0M    53.2M    53.0M       0K       0K       0K       0K       17         see MALLOC ZONE table below
+   Malloc Small (empty)              20.0M    10.4M    10.4M       0K       0K       0K       0K        5         see MALLOC ZONE table below
+   Malloc Tiny                       4096K      64K      64K       0K       0K       0K       0K        1         see MALLOC ZONE table below
+   DefaultMallocZone_0x102740000      86.1M      65.0M      64.8M         0K      13724      26.9M      37.9M     59%      26
+after 1 s idle: rss 294 MB footprint 280 MB
+after give-back: rss 294 MB footprint 280 MB
+
+## noisy 50
+start: rss 2 MB footprint 1 MB
+fill 100k rows                     live   28.1 MB (    +28.1)  peak over start   29.1 MB  allocs  2364412 (>=32K: 1110 = 133.1 MB)  rss 33 MB footprint 33 MB
+after SELECT #1                    live   28.1 MB (     +0.0)  peak over start   47.7 MB  allocs  4024333 (>=32K: 18 = 57.2 MB)  rss 82 MB footprint 64 MB
+after SELECT #10                   live   28.1 MB (     +0.0)  peak over start   47.7 MB  allocs 45992419 (>=32K: 180 = 571.6 MB)  rss 136 MB footprint 119 MB
+after SELECT #20                   live   28.1 MB (     +0.0)  peak over start   47.7 MB  allocs 100038744 (>=32K: 360 = 1143.2 MB)  rss 191 MB footprint 176 MB
+after SELECT #30                   live   28.1 MB (     +0.0)  peak over start   47.7 MB  allocs 154743866 (>=32K: 540 = 1714.8 MB)  rss 258 MB footprint 245 MB
+after SELECT #40                   live   28.1 MB (     +0.0)  peak over start   47.7 MB  allocs 208635501 (>=32K: 720 = 2286.4 MB)  rss 309 MB footprint 297 MB
+after SELECT #50                   live   28.1 MB (     +0.0)  peak over start   47.7 MB  allocs 263660250 (>=32K: 900 = 2858.1 MB)  rss 380 MB footprint 369 MB
+   REGION TYPE                        SIZE     SIZE     SIZE     SIZE     SIZE     SIZE     SIZE    COUNT (non-coalesced) 
+   Malloc Small                      44.0M    36.6M    28.7M       0K       0K       0K       0K       13         see MALLOC ZONE table below
+   Malloc Small (empty)              40.0M    28.0M     704K       0K       0K       0K       0K       10         see MALLOC ZONE table below
+   Malloc Tiny                       4096K      64K      64K       0K       0K       0K       0K        1         see MALLOC ZONE table below
+   DefaultMallocZone_0x101434000      90.1M      66.0M      30.8M         0K      13727      26.9M      4012K     13%      27
+after 1 s idle: rss 70 MB footprint 33 MB
+after give-back: rss 70 MB footprint 33 MB
+
+## execute-only 100
+start: rss 2 MB footprint 1 MB
+fill 100k rows                     live   28.1 MB (    +28.1)  peak over start   29.1 MB  allocs  2364412 (>=32K: 1110 = 133.1 MB)  rss 33 MB footprint 33 MB
+after execute #1                   live   28.1 MB (     +0.0)  peak over start   30.4 MB  allocs   600055 (>=32K: 8 = 12.5 MB)  rss 70 MB footprint 52 MB
+after execute #10                  live   28.1 MB (     +0.0)  peak over start   30.4 MB  allocs  6000534 (>=32K: 80 = 125.3 MB)  rss 112 MB footprint 95 MB
+after execute #20                  live   28.1 MB (     +0.0)  peak over start   30.4 MB  allocs 12001064 (>=32K: 160 = 250.7 MB)  rss 159 MB footprint 144 MB
+after execute #30                  live   28.1 MB (     +0.0)  peak over start   30.4 MB  allocs 18001594 (>=32K: 240 = 376.0 MB)  rss 206 MB footprint 192 MB
+after execute #40                  live   28.1 MB (     +0.0)  peak over start   30.4 MB  allocs 24002124 (>=32K: 320 = 501.4 MB)  rss 253 MB footprint 240 MB
+after execute #50                  live   28.1 MB (     +0.0)  peak over start   30.4 MB  allocs 30002654 (>=32K: 400 = 626.7 MB)  rss 300 MB footprint 288 MB
+after execute #60                  live   28.1 MB (     +0.0)  peak over start   30.4 MB  allocs 36003184 (>=32K: 480 = 752.0 MB)  rss 347 MB footprint 336 MB
+after execute #70                  live   28.1 MB (     +0.0)  peak over start   30.4 MB  allocs 42003714 (>=32K: 560 = 877.4 MB)  rss 366 MB footprint 356 MB
+after execute #80                  live   28.1 MB (     +0.0)  peak over start   30.4 MB  allocs 48004244 (>=32K: 640 = 1002.7 MB)  rss 366 MB footprint 355 MB
+after execute #90                  live   28.1 MB (     +0.0)  peak over start   30.4 MB  allocs 54004775 (>=32K: 720 = 1128.0 MB)  rss 366 MB footprint 355 MB
+after execute #100                 live   28.1 MB (     +0.0)  peak over start   30.4 MB  allocs 60005306 (>=32K: 800 = 1253.4 MB)  rss 366 MB footprint 355 MB
+   REGION TYPE                        SIZE     SIZE     SIZE     SIZE     SIZE     SIZE     SIZE    COUNT (non-coalesced) 
+   Malloc Large (empty)             392.2M   293.0M   293.0M       0K       0K       0K       0K      128         see MALLOC ZONE table below
+   Malloc Small                      40.0M    33.5M    33.1M       0K       0K       0K       0K       12         see MALLOC ZONE table below
+   Malloc Small (empty)              32.0M    27.6M    27.6M       0K       0K       0K       0K        8         see MALLOC ZONE table below
+   Malloc Tiny                       4096K      64K      64K       0K       0K       0K       0K        1         see MALLOC ZONE table below
+   DefaultMallocZone_0x105474000      78.1M      62.6M      62.2M         0K      13724      26.9M      35.3M     57%      24
+after 1 s idle: rss 366 MB footprint 355 MB
+after give-back: rss 366 MB footprint 355 MB
+
+## encode-only 50
+start: rss 2 MB footprint 1 MB
+fill 100k rows                     live   28.1 MB (    +28.1)  peak over start   29.1 MB  allocs  2364412 (>=32K: 1110 = 133.1 MB)  rss 33 MB footprint 33 MB
+after encode #1                    live   50.8 MB (     +0.0)  peak over start   28.0 MB  allocs       26 (>=32K: 10 = 44.6 MB)  rss 82 MB footprint 82 MB
+after encode #10                   live   50.8 MB (     +0.0)  peak over start   28.0 MB  allocs      244 (>=32K: 100 = 446.3 MB)  rss 182 MB footprint 185 MB
+after encode #20                   live   50.8 MB (     +0.0)  peak over start   28.0 MB  allocs      484 (>=32K: 200 = 892.5 MB)  rss 293 MB footprint 300 MB
+after encode #30                   live   50.8 MB (     +0.0)  peak over start   28.0 MB  allocs      724 (>=32K: 300 = 1338.8 MB)  rss 405 MB footprint 414 MB
+after encode #40                   live   50.8 MB (     +0.0)  peak over start   28.0 MB  allocs      965 (>=32K: 400 = 1785.1 MB)  rss 517 MB footprint 528 MB
+after encode #50                   live   50.8 MB (     +0.0)  peak over start   28.0 MB  allocs     1206 (>=32K: 500 = 2231.4 MB)  rss 628 MB footprint 642 MB
+   REGION TYPE                        SIZE     SIZE     SIZE     SIZE     SIZE     SIZE     SIZE    COUNT (non-coalesced) 
+   Malloc Large (empty)              6160K    4688K    4688K       0K       0K       0K       0K        2         see MALLOC ZONE table below
+   Malloc Small                      48.0M    37.6M    31.3M       0K       0K       0K       0K       14         see MALLOC ZONE table below
+   Malloc Small (empty)              28.0M    24.0M    13.2M       0K       0K       0K       0K        7         see MALLOC ZONE table below
+   Malloc Tiny                       4096K      64K      64K       0K       0K       0K       0K        1         see MALLOC ZONE table below
+   DefaultMallocZone_0x10313c000      82.1M      62.9M      45.8M         0K      13724      26.9M      18.9M     42%      25
+after 1 s idle: rss 71 MB footprint 54 MB
+after give-back: rss 71 MB footprint 54 MB
+
+## server 100  (earlier run the same day, same binary; server + 9 clients in one process, so live/rss include the clients' copies)
+after SELECT #1 (server+clients)   live   36.1 MB (     +7.9)  peak over start   76.0 MB  allocs  3635244  rss 97 MB footprint 78 MB
+after SELECT #10 (server+clients)  live   44.5 MB (    +16.3)  peak over start   76.0 MB  allocs 36722779  rss 282 MB footprint 249 MB
+after SELECT #20 (server+clients)  live   28.3 MB (     +0.1)  peak over start   76.0 MB  allocs 77105555  rss 505 MB footprint 477 MB
+after SELECT #30 (server+clients)  live   28.3 MB (     +0.0)  peak over start   77.2 MB  allocs 111149102  rss 729 MB footprint 707 MB
+after SELECT #40 (server+clients)  live   42.9 MB (    +14.7)  peak over start   77.2 MB  allocs 148311500  rss 796 MB footprint 776 MB
+after SELECT #50 (server+clients)  live   45.7 MB (    +17.5)  peak over start   77.2 MB  allocs 185985538  rss 796 MB footprint 776 MB
+after SELECT #60 (server+clients)  live   39.2 MB (    +10.9)  peak over start   77.2 MB  allocs 227334519  rss 652 MB footprint 625 MB
+after SELECT #70 (server+clients)  live   44.3 MB (    +16.0)  peak over start   77.2 MB  allocs 262197136  rss 697 MB footprint 671 MB
+after SELECT #80 (server+clients)  live   37.1 MB (     +8.9)  peak over start   77.2 MB  allocs 300202467  rss 519 MB footprint 487 MB
+after SELECT #90 (server+clients)  live   40.6 MB (    +12.4)  peak over start   77.2 MB  allocs 335835109  rss 641 MB footprint 612 MB
+after SELECT #100 (server+clients) live   49.9 MB (    +21.6)  peak over start   77.2 MB  allocs 367287251  rss 708 MB footprint 681 MB
+   Malloc Large (empty)             868.2M   594.1M   594.1M       0K       0K       0K       0K      187
+   Malloc Small                      52.0M    44.4M    44.0M       0K       0K       0K       0K       15
+   Malloc Small (empty)              52.0M    37.8M    37.8M       0K       0K       0K       0K       13
+   DefaultMallocZone                110.2M      83.9M      83.5M         0K      13742      26.9M      56.6M     68%      33
+after 1 s idle: rss 697 MB footprint 669 MB
+after give-back: rss 697 MB footprint 669 MB

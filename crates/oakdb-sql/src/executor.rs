@@ -2,6 +2,7 @@
 //! (design 0017, section 5).
 
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 
 use oakdb::fs::Fs;
 use oakdb::{CommitTicket, Db, DbHandle, TxnOn};
@@ -11,27 +12,29 @@ use crate::encoding::{decode_row, encode_row, row_key, row_range};
 use crate::expr::{Expr, Truth};
 use crate::parser::{ColumnDef, Statement};
 use crate::planner::{self, Assignment, Plan};
-use crate::{Output, SqlError, Value};
+use crate::{Output, Row, RowSink, SqlError, Value};
 
 /// Runs `statement` in a transaction of its own, committing it if the
 /// statement succeeds. On an error the transaction is dropped without
 /// committing, which throws away everything the statement wrote: a
 /// statement takes effect whole or not at all.
 pub(crate) fn run<F: Fs>(db: &Db<F>, statement: Statement) -> Result<Output, SqlError> {
-    let (output, ticket) = start(db, statement)?;
+    let (output, ticket) = start(db, statement, None)?;
     ticket.wait()?;
     Ok(output)
 }
 
 /// Runs `statement` as [`run`] does, up to its commit, which it sends
 /// without waiting: the output, and the ticket the commit's answer comes
-/// to (issue #66, design 0030 Q3).
+/// to (issue #66, design 0030 Q3). A SELECT's rows go to `sink` if there
+/// is one, as [`apply_into`] says.
 pub(crate) fn start<H: DbHandle>(
     db: H,
     statement: Statement,
+    sink: Option<&mut dyn RowSink>,
 ) -> Result<(Output, CommitTicket), SqlError> {
     let mut txn = TxnOn::begin(db);
-    let output = apply(&mut txn, statement)?;
+    let output = apply_into(&mut txn, statement, sink)?;
     // A SELECT wrote nothing, so its commit writes nothing either.
     Ok((output, txn.submit()))
 }
@@ -43,9 +46,22 @@ pub(crate) fn start<H: DbHandle>(
 /// BEGIN only the failed statement is undone. The writes themselves can
 /// then fail only if the engine stopped, and a stopped engine commits
 /// nothing.
+#[cfg(test)]
 pub(crate) fn apply<H: DbHandle>(
     txn: &mut TxnOn<H>,
     statement: Statement,
+) -> Result<Output, SqlError> {
+    apply_into(txn, statement, None)
+}
+
+/// Runs `statement` as [`apply`] does. A SELECT with a `sink` hands its
+/// column names and rows to it as it reads them, and answers
+/// `Output::Rows` with neither (issue #109, design 0036 Q1 D); any other
+/// statement leaves the sink alone.
+pub(crate) fn apply_into<H: DbHandle>(
+    txn: &mut TxnOn<H>,
+    statement: Statement,
+    sink: Option<&mut dyn RowSink>,
 ) -> Result<Output, SqlError> {
     Ok(match statement {
         Statement::CreateTable { name, columns } => create_table(txn, name, columns)?,
@@ -58,7 +74,23 @@ pub(crate) fn apply<H: DbHandle>(
             table,
             columns,
             filter,
-        } => select(txn, &table, columns, filter)?,
+        } => match sink {
+            Some(sink) => {
+                select(txn, &table, columns, filter, sink)?;
+                Output::Rows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                }
+            }
+            None => {
+                let mut collect = Collect::default();
+                select(txn, &table, columns, filter, &mut collect)?;
+                Output::Rows {
+                    columns: collect.columns,
+                    rows: collect.rows,
+                }
+            }
+        },
         Statement::Update {
             table,
             assignments,
@@ -107,6 +139,15 @@ fn create_table<H: DbHandle>(
             ))
         }
     };
+    // A name too long for its catalog key fails here, before the id is
+    // taken (design 0023, 3-1): `find` takes such a name for no table.
+    let key_len = catalog::table_key(&name).len();
+    if key_len > oakdb::MAX_KEY_LEN {
+        return Err(SqlError::Engine(oakdb::Error::KeyTooLarge {
+            len: key_len,
+            max: oakdb::MAX_KEY_LEN,
+        }));
+    }
     if catalog::find(txn, &name)?.is_some() {
         return Err(SqlError::TableExists(name));
     }
@@ -194,15 +235,17 @@ fn check_row(table: &Table, row: &[Value]) -> Result<(), SqlError> {
     Ok(())
 }
 
-/// Scans the primary keys the plan's range holds (design 0019) and keeps
-/// the rows its filter makes true. `WHERE pk = v` is a range of one key,
-/// so it runs the same way.
+/// Scans the primary keys the plan's range holds (design 0019) and hands
+/// `sink` the rows its filter makes true, one at a time as they are read:
+/// each row's values live only until the next is read. `WHERE pk = v` is
+/// a range of one key, so it runs the same way.
 fn select<H: DbHandle>(
     txn: &TxnOn<H>,
     table: &str,
     columns: Option<Vec<String>>,
     filter: Option<Expr>,
-) -> Result<Output, SqlError> {
+    sink: &mut dyn RowSink,
+) -> Result<(), SqlError> {
     let table = catalog::get(txn, table)?;
     let selected: Vec<usize> = match &columns {
         None => (0..table.columns.len()).collect(),
@@ -213,17 +256,32 @@ fn select<H: DbHandle>(
     };
     // Unknown columns and type errors fail here, before any row is read.
     let plan = planner::plan(&table, filter)?;
-    let rows = matching(txn, &table, &plan)?
-        .into_iter()
-        .map(|matched| selected.iter().map(|&i| matched.row[i].clone()).collect())
+    let names: Vec<String> = selected
+        .iter()
+        .map(|&i| table.columns[i].name.clone())
         .collect();
-    Ok(Output::Rows {
-        columns: selected
-            .iter()
-            .map(|&i| table.columns[i].name.clone())
-            .collect(),
-        rows,
+    sink.columns(&names);
+    each_matching(txn, &table, &plan, |_, row| {
+        Ok(sink.row(Row::new(&row, &selected)))
     })
+}
+
+/// A [`RowSink`] that keeps every row: what [`crate::execute`] returns.
+#[derive(Default)]
+struct Collect {
+    columns: Vec<String>,
+    rows: Vec<Vec<Value>>,
+}
+
+impl RowSink for Collect {
+    fn columns(&mut self, names: &[String]) {
+        self.columns = names.to_vec();
+    }
+
+    fn row(&mut self, row: Row<'_>) -> ControlFlow<()> {
+        self.rows.push(row.values().cloned().collect());
+        ControlFlow::Continue(())
+    }
 }
 
 /// Changes the rows WHERE matches (design 0022), in two steps. The first
@@ -368,6 +426,22 @@ fn matching<H: DbHandle>(
     plan: &Plan,
 ) -> Result<Vec<Matched>, SqlError> {
     let mut rows = Vec::new();
+    each_matching(txn, table, plan, |key, row| {
+        rows.push(Matched { key, row });
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok(rows)
+}
+
+/// Reads the rows in the plan's range in key order and calls `found` with
+/// each one its filter makes true, and the engine key it was read under,
+/// until the range ends or `found` breaks.
+fn each_matching<H: DbHandle>(
+    txn: &TxnOn<H>,
+    table: &Table,
+    plan: &Plan,
+    mut found: impl FnMut(Vec<u8>, Vec<Value>) -> Result<ControlFlow<()>, SqlError>,
+) -> Result<(), SqlError> {
     for entry in txn.scan(row_range(table.id, plan.range.clone())) {
         let (key, bytes) = entry?;
         let row = decode_row(&bytes)?;
@@ -386,9 +460,11 @@ fn matching<H: DbHandle>(
                 continue;
             }
         }
-        rows.push(Matched { key, row });
+        if found(key, row)?.is_break() {
+            break;
+        }
     }
-    Ok(rows)
+    Ok(())
 }
 
 #[cfg(test)]

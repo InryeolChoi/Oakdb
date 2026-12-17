@@ -129,3 +129,147 @@ fn two_thousand(io: Io) {
         other => panic!("not rows: {other:?}"),
     }
 }
+
+// ---- big statements off the worker (issue #108, design 0034) ----
+
+/// Rows of the big table: enough that reading all of them takes many
+/// times what a point read does, even in a debug build.
+const BIG_ROWS: usize = 20_000;
+
+fn big_table(fs: &SimFs) -> Db<SimFs> {
+    let db = Db::open_with(fs.clone(), "/oak").unwrap();
+    oakdb_sql::execute(&db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)").unwrap();
+    let value = "v".repeat(100);
+    for chunk in (0..BIG_ROWS).collect::<Vec<_>>().chunks(1_000) {
+        let rows: Vec<String> = chunk.iter().map(|i| format!("({i}, '{value}')")).collect();
+        oakdb_sql::execute(&db, &format!("INSERT INTO t VALUES {}", rows.join(", "))).unwrap();
+    }
+    db
+}
+
+fn one_worker(db: Db<SimFs>) -> SocketAddr {
+    let server = Server::bind(
+        db,
+        Config::default().with(|c| {
+            c.port = 0;
+            c.io = Io::Async;
+            c.async_workers = Some(1);
+        }),
+    )
+    .unwrap();
+    let addr = server.local_addr();
+    thread::spawn(move || server.run());
+    addr
+}
+
+fn median(mut xs: Vec<Duration>) -> Duration {
+    xs.sort();
+    xs[xs.len() / 2]
+}
+
+/// With one worker, a client reading the whole table over and over does
+/// not hold up another's point reads: the big reads run off the worker.
+/// Were they on it, a point read would wait for the read in progress,
+/// about half of one on the median (benchmark 0014 §9: 17 times the
+/// thread server's p99 with eight such clients).
+#[test]
+fn with_one_worker_a_big_select_does_not_hold_up_point_reads() {
+    let fs = SimFs::new();
+    let addr = one_worker(big_table(&fs));
+    let mut big = connect(addr);
+    let mut big_times = Vec::new();
+    for _ in 0..3 {
+        let began = std::time::Instant::now();
+        big.query("SELECT id, v FROM t").unwrap();
+        big_times.push(began.elapsed());
+    }
+    let big_read = median(big_times);
+
+    let (stop, stopped) = mpsc::channel::<()>();
+    let reading = thread::spawn(move || {
+        let mut n = 0;
+        while stopped.try_recv().is_err() {
+            let out = big.query("SELECT id, v FROM t").unwrap();
+            assert!(matches!(out, Output::Rows { ref rows, .. } if rows.len() == BIG_ROWS));
+            n += 1;
+        }
+        n
+    });
+    thread::sleep(big_read / 2);
+    let mut point = connect(addr);
+    let mut point_times = Vec::new();
+    for i in 0..40 {
+        let began = std::time::Instant::now();
+        let out = point
+            .query(&format!("SELECT id FROM t WHERE id = {}", i * 7))
+            .unwrap();
+        point_times.push(began.elapsed());
+        assert!(matches!(out, Output::Rows { ref rows, .. } if rows.len() == 1));
+        thread::sleep(Duration::from_millis(5));
+    }
+    stop.send(()).unwrap();
+    let big_reads = reading.join().unwrap();
+    let point_read = median(point_times);
+    assert!(big_reads >= 1, "the big reads went on meanwhile");
+    assert!(
+        point_read * 10 < big_read,
+        "a point read took {point_read:?}, a big one {big_read:?}: the big ones hold the worker"
+    );
+}
+
+/// A statement run off the worker runs in the connection's session: inside
+/// a transaction it sees the transaction's writes, and what it writes is
+/// the transaction's, kept or rolled back with it.
+#[test]
+fn a_big_statement_off_the_worker_stays_in_its_transaction() {
+    let fs = SimFs::new();
+    let db = Db::open_with(fs.clone(), "/oak").unwrap();
+    oakdb_sql::execute(&db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)").unwrap();
+    oakdb_sql::execute(&db, "INSERT INTO t VALUES (1, 10), (2, 20)").unwrap();
+    let addr = one_worker(db);
+    let mut c = connect(addr);
+    let mut other = connect(addr);
+    c.query("BEGIN").unwrap();
+    c.query("INSERT INTO t VALUES (3, 30)").unwrap();
+    // Whole-table statements: off the worker.
+    let seen = c.query("SELECT id FROM t").unwrap();
+    assert_eq!(
+        seen,
+        Output::Rows {
+            columns: vec!["id".into()],
+            rows: (1..=3).map(|i| vec![Value::Integer(i)]).collect(),
+        }
+    );
+    assert_eq!(c.query("UPDATE t SET v = 0").unwrap(), Output::Affected(3));
+    // Not committed: another connection sees neither.
+    assert_eq!(
+        other.query("SELECT v FROM t WHERE v = 0").unwrap(),
+        Output::Rows {
+            columns: vec!["v".into()],
+            rows: vec![],
+        }
+    );
+    c.query("ROLLBACK").unwrap();
+    assert_eq!(
+        c.query("SELECT id, v FROM t").unwrap(),
+        Output::Rows {
+            columns: vec!["id".into(), "v".into()],
+            rows: vec![
+                vec![Value::Integer(1), Value::Integer(10)],
+                vec![Value::Integer(2), Value::Integer(20)],
+            ],
+        }
+    );
+    // Outside a transaction a big UPDATE commits on its own.
+    assert_eq!(
+        c.query("UPDATE t SET v = v + 1").unwrap(),
+        Output::Affected(2)
+    );
+    assert_eq!(
+        other.query("SELECT v FROM t WHERE v > 10").unwrap(),
+        Output::Rows {
+            columns: vec!["v".into()],
+            rows: vec![vec![Value::Integer(11)], vec![Value::Integer(21)]],
+        }
+    );
+}
