@@ -82,6 +82,39 @@ fn a_batch_holds_at_most_max_batch_commits() {
     assert_eq!(after.wal_syncs - before.wal_syncs, 3, "{after:?}");
 }
 
+/// Benchmark 0019 (issue #122): the default seats 512 commits, so 512
+/// waiting commits share one batch and one sync, and the 513th does not.
+#[test]
+fn the_default_batch_seats_512_commits() {
+    let fs = SimFs::new();
+    let db = open(&fs);
+    let before = db.stats();
+    let held = fs.hold_syncs();
+    thread::scope(|s| {
+        let db = &db;
+        let first = hold_first(s, db, &held, b"a", b"1");
+        let n = 513u32;
+        let start = db.stats().received;
+        let waiting: Vec<_> = (0..n)
+            .map(|i| {
+                let txn = writing(db, &[i.to_be_bytes().to_vec()], b"v");
+                s.spawn(move || txn.commit())
+            })
+            .collect();
+        wait_received(db, start + u64::from(n));
+        held.release();
+        first.join().unwrap().unwrap();
+        for commit in waiting {
+            commit.join().unwrap().unwrap();
+        }
+    });
+    let after = db.stats();
+    assert_eq!(after.largest_batch, 512, "{after:?}");
+    // The first, 512 together, and the one left over.
+    assert_eq!(after.batches - before.batches, 3, "{after:?}");
+    assert_eq!(after.wal_syncs - before.wal_syncs, 3, "{after:?}");
+}
+
 /// Which bucket of `Stats::batch_sizes` a batch of `len` commits counts
 /// in: 1, 2-3, 4-7, ..., 64-127, 128 and more.
 fn bucket(len: u64) -> usize {

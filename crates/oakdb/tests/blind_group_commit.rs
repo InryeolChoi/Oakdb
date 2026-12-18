@@ -156,7 +156,7 @@ fn a_batch_holds_at_most_max_batch_commits_and_the_rest_follow_in_the_next() {
     assert_eq!(
         st.batches - before.batches,
         3,
-        "A, then 128, then 72: {st:?}"
+        "A, then MAX_BATCH, then 72: {st:?}"
     );
     assert_eq!(st.wal_syncs - before.wal_syncs, 3, "{st:?}");
     assert_eq!(st.commits - before.commits, 1 + n as u64);
