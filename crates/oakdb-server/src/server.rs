@@ -45,7 +45,6 @@ use oakdb::{Db, DbHandle, Stats};
 use oakdb_sql::{Output, Session, SessionOn, SqlError};
 
 use crate::allow::Allowlist;
-use crate::async_server::Tuning;
 use crate::progress::write_within;
 use crate::protocol::{
     closes, code, error_code, read_frame, DecodeError, EncodeError, EncodedFrame, FrameError,
@@ -229,8 +228,6 @@ pub struct Server<F: Fs> {
     lingering: Arc<AtomicUsize>,
     io: Io,
     async_workers: Option<usize>,
-    /// The async server's experiment knobs; none for the thread server.
-    tuning: Tuning,
 }
 
 /// What every connection shares.
@@ -442,18 +439,6 @@ where
     /// [`Server::bind`], with a shutdown handle made beforehand, so that a
     /// signal that comes while the database opens is not lost.
     pub fn bind_with(db: Db<F>, config: Config, handle: ShutdownHandle) -> io::Result<Self> {
-        // The async server's hidden experiment knobs (issue #95, design
-        // 0037 Q5): a bad one stops it here, before it listens. The thread
-        // server never reads them.
-        let tuning = match config.io {
-            Io::Thread => Tuning::default(),
-            Io::Async => {
-                Tuning::from_env().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?
-            }
-        };
-        if let Some(line) = tuning.describe() {
-            eprintln!("oakdb: {line}");
-        }
         let need = config.max_connections as u64 + FD_MARGIN;
         let got = raise_fd_limit(need)?;
         if got < need {
@@ -496,7 +481,6 @@ where
             lingering: Arc::new(AtomicUsize::new(0)),
             io: config.io,
             async_workers: config.async_workers,
-            tuning,
         })
     }
 
@@ -534,7 +518,6 @@ where
             lingering,
             io,
             async_workers,
-            tuning,
         } = self;
         // The async server's runtime runs its connections until they end,
         // after the door closes too.
@@ -544,7 +527,7 @@ where
                 (Some(listener), None)
             }
             Io::Async => {
-                let runtime = crate::async_server::runtime(async_workers, tuning)
+                let runtime = crate::async_server::runtime(async_workers)
                     .expect("the async server's runtime starts");
                 let listener = crate::async_server::accept(&runtime, listener, &shared, &lingering);
                 (listener, Some(runtime))

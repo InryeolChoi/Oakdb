@@ -56,7 +56,9 @@ The tail-latency investigation (issue #95, design 0037) adds:
     load_bg=1        the load generator under `taskpolicy -b` (macOS:
                      pushed toward the efficiency cores)
     env=KEY=VALUE    a variable for the server, as many as needed
-                     (the hidden OAKDB_TOKIO_* knobs, design 0037 Q5)
+                     (design 0037 Q5 used it for the hidden OAKDB_TOKIO_*
+                     knobs; ticket 28-9-1 removed them, and the server now
+                     ignores those variables)
   - on request, a wait before each round until the load average is
     under AB_MAX_LOAD and TIME_WAIT under AB_MAX_TIME_WAIT, for at most
     10 minutes (else the round is marked failed). Off unless one of the
@@ -398,11 +400,13 @@ def done(path):
 
 def run(path, rounds):
     bn.build()
+    # The column check comes first, so that a CSV this script refuses does
+    # not get lines added to its <csv>.env (PR #112 re-review, 28-9-1).
+    out = Writer(path)
     environment(path)
     skip = done(path)
     if skip:
         print(f"going on: {len(skip)} rounds already in {path}", flush=True)
-    out = Writer(path)
     for load in LOADS:
         for clients in (IDLE if load == "w3" else CLIENTS):
             for r in range(rounds):
