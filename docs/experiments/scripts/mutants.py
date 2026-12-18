@@ -9,6 +9,7 @@ Run from the repository root:
     python3 docs/experiments/scripts/mutants.py checkpoint  # experiment 0010
     python3 docs/experiments/scripts/mutants.py failure  # experiment 0011
     python3 docs/experiments/scripts/mutants.py cache    # experiment 0013
+    python3 docs/experiments/scripts/mutants.py stale    # experiment 0031
 
 A bug is one replacement, or a list of them for a bug that spans places.
 
@@ -174,12 +175,30 @@ CACHE_BUGS = [
 ]
 CACHE_TESTS = CHECKPOINT_TESTS + ["--test", "fs_contract", "--test", "single_page"]
 
+# Old blocks past the end of a grown WAL (design 0039, experiment 0031):
+# two engine bugs the crc chain must not have (E5), and SimFs bugs of the
+# old-block model.
+STALE_BUGS = [
+    ("T1 crc not chained (design 0039 E5 1)", WAL, [("let crc = crc32c::crc32c_append(prev, &out[start..]);", "let crc = crc32c::crc32c_append(START, &out[start..]); let _ = prev;"),
+                                                     ("crc = crc32c::crc32c_append(crc, body);", "crc = crc32c::crc32c_append(START, body);")]),
+    ("T2 header crc without the checkpoint number (design 0039 E5 2)", WAL, "let crc = crc32c::crc32c_append(START, &header[..HEADER_BODY]);", "let crc = crc32c::crc32c_append(START, &header[..CHECKPOINT_AT]);"),
+    ("V1 SimFs: old bytes never land", SIM, "                if !pieces.is_empty() {", "                if false && !pieces.is_empty() {"),
+    ("V2 SimFs: whole blocks start at the end, not after its block", SIM, "Grain::Block => from.div_ceil(BLOCK) * BLOCK,", "Grain::Block => from,"),
+    ("V3 SimFs: old bytes from the start of their block, not their place in it", SIM, "let start = (offset % BLOCK) as usize;", "let start = 0;"),
+    ("V4 SimFs: a copy ignores its range of operations", SIM, ".find(|v| ops.contains(&v.op) && self.blocks.eligible(v, self.inode))", ".find(|v| self.blocks.eligible(v, self.inode))"),
+    ("V5 SimFs: the very write's own bytes come back as old bytes", SIM, "version.inode != inode || self.synced_at", "true || self.synced_at"),
+    ("V6 SimFs: blocks written are not remembered", SIM, "            disk.blocks.remember(path, self.inode, op, &file.now, at);", "            let _ = (path, op, &file.now, at);"),
+    ("V7 SimFs: old blocks drawn before the landing is", SIM, "            let mut landing = Landing::roll(rng, zeros_from);\n            if let", "            let _ = rng.next();\n            let mut landing = Landing::roll(rng, zeros_from);\n            if let"),
+    ("V8 SimFs: a shift is ignored", SIM, "let Some(index) = index.checked_add_signed(*shift) else {", "let Some(index) = index.checked_add_signed(0 * *shift) else {"),
+]
+STALE_TESTS = ["--test", "stale_wal_tail", "--test", "sim_fs", "--test", "crash"]
+
 REAL_DISK = [a for t in ["single_page", "delete_and_overwrite", "split", "multi_level", "scan", "overflow", "checksum"] for a in ("--test", t)]
 
 
 def run(args):
     # Every test binary runs, so the list names every test that caught it.
-    r = subprocess.run(["cargo", "test", "-q", "--no-fail-fast"] + args, capture_output=True, text=True)
+    r = subprocess.run(["cargo", "test", "-q", "-j", "2", "--no-fail-fast"] + args, capture_output=True, text=True)
     out = r.stdout + r.stderr
     failed = sorted({l.strip() for l in out.splitlines() if l.startswith("    ") and re.fullmatch(r"[a-z_:]+", l.strip())})
     return ("caught" if r.returncode else "missed") + (f" {failed}" if failed else "")
@@ -212,6 +231,8 @@ def main():
         return engine(CHECKPOINT_BUGS, CHECKPOINT_TESTS, "checkpoint, WAL, crash and sim tests")
     if which == "cache":
         return engine(CACHE_BUGS, CACHE_TESTS, "disk failure, checkpoint, WAL, crash and sim tests")
+    if which == "stale":
+        return engine(STALE_BUGS, STALE_TESTS, "stale tail, sim and crash tests")
     if which == "failure":
         return engine(FAILURE_BUGS, FAILURE_TESTS, "disk failure, checkpoint, WAL, crash and sim tests")
     path, bugs = (SIM, SIM_BUGS) if which == "sim" else (DB, ENGINE_BUGS)

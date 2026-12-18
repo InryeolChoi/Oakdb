@@ -1,0 +1,7 @@
+$ crash_sim one 98318 harsh
+seed 98318: 15 commits, 80 disk operations, power cut after 32, crash seed 10391037225828758900
+acknowledged commits: 6
+power cut in the checkpoint after commit 5, or not at all
+unsynced writes at the crash:
+  oakdb.wal page 0: length only, old bytes from byte 0: 0+20 from /other/oakdb.wal#inode3 byte 0 (op 97)
+verdict: OpenFailed("data file is corrupt: WAL follows checkpoint 3, but the newest meta slot holds checkpoint 1")

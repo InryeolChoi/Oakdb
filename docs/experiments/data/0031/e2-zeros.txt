@@ -1,0 +1,10 @@
+$ crash_sim sweep 0 100000
+seeds 0..100000, KeepsOld, Zeros
+  intact                                     100000   shortest: seed 112 (cut after 0)
+errors on reopening:
+seeds where a write landed its length alone: 12805
+seeds that lost an acknowledged commit, under any verdict: 0
+seeds where a write landed old bytes past the end: 0
+real 60.09
+user 38.19
+sys 18.67

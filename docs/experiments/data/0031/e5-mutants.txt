@@ -1,0 +1,20 @@
+T1 crc not chained (design 0039 E5 1)
+  stale tail, sim and crash tests: caught ['a_record_of_an_older_wal_in_its_own_place_is_refused', 'an_earlier_record_of_this_wal_in_a_later_place_is_refused']
+T2 header crc without the checkpoint number (design 0039 E5 2)
+  stale tail, sim and crash tests: caught ['a_record_of_an_older_wal_in_its_own_place_is_refused']
+V1 SimFs: old bytes never land
+  stale tail, sim and crash tests: caught ['a_commit_opening_cut_off_comes_back_after_a_second_crash_today', 'a_copy_takes_the_newest_version_in_its_range_of_operations_or_zeros', 'a_random_grown_tail_is_refused', 'a_record_of_an_older_wal_in_its_own_place_is_refused', 'a_shifted_copy_brings_another_block_of_the_path_to_the_same_place_in_its_block', 'a_zeros_grown_tail_is_refused', 'an_earlier_record_of_this_wal_in_a_later_place_is_refused', 'an_old_block_keeps_its_place_in_the_block', 'another_databases_newer_header_makes_opening_fail_today', 'another_new_databases_first_commit_is_replayed_today', 'grown_bytes_are_zeros_unless_asked_and_a_seed_gives_the_disk_it_gave_before', 'mixed_old_blocks_come_from_every_source_and_the_same_seed_gives_the_same_disk', 'old_blocks_come_only_after_the_block_that_holds_the_end_on_the_disk', 'old_blocks_stay_on_the_disk_across_crashes', 'the_harsh_grain_puts_old_bytes_right_after_the_end_by_sector']
+V2 SimFs: whole blocks start at the end, not after its block
+  stale tail, sim and crash tests: caught ['an_old_block_keeps_its_place_in_the_block', 'old_blocks_come_only_after_the_block_that_holds_the_end_on_the_disk']
+V3 SimFs: old bytes from the start of their block, not their place in it
+  stale tail, sim and crash tests: caught ['a_commit_opening_cut_off_comes_back_after_a_second_crash_today', 'a_record_of_an_older_wal_in_its_own_place_is_refused', 'a_shifted_copy_brings_another_block_of_the_path_to_the_same_place_in_its_block', 'an_earlier_record_of_this_wal_in_a_later_place_is_refused', 'an_old_block_keeps_its_place_in_the_block', 'another_new_databases_first_commit_is_replayed_today']
+V4 SimFs: a copy ignores its range of operations
+  stale tail, sim and crash tests: caught ['a_copy_takes_the_newest_version_in_its_range_of_operations_or_zeros', 'a_record_of_an_older_wal_in_its_own_place_is_refused', 'a_shifted_copy_brings_another_block_of_the_path_to_the_same_place_in_its_block', 'an_old_block_keeps_its_place_in_the_block']
+V5 SimFs: the very write's own bytes come back as old bytes
+  stale tail, sim and crash tests: caught ['a_copy_takes_the_newest_version_in_its_range_of_operations_or_zeros', 'mixed_old_blocks_come_from_every_source_and_the_same_seed_gives_the_same_disk', 'old_blocks_stay_on_the_disk_across_crashes']
+V6 SimFs: blocks written are not remembered
+  stale tail, sim and crash tests: caught ['a_commit_opening_cut_off_comes_back_after_a_second_crash_today', 'a_copy_takes_the_newest_version_in_its_range_of_operations_or_zeros', 'a_record_of_an_older_wal_in_its_own_place_is_refused', 'a_shifted_copy_brings_another_block_of_the_path_to_the_same_place_in_its_block', 'an_earlier_record_of_this_wal_in_a_later_place_is_refused', 'an_old_block_keeps_its_place_in_the_block', 'another_databases_newer_header_makes_opening_fail_today', 'another_new_databases_first_commit_is_replayed_today', 'mixed_old_blocks_come_from_every_source_and_the_same_seed_gives_the_same_disk', 'old_blocks_stay_on_the_disk_across_crashes']
+V7 SimFs: old blocks drawn before the landing is
+  stale tail, sim and crash tests: missed
+V8 SimFs: a shift is ignored
+  stale tail, sim and crash tests: caught ['a_shifted_copy_brings_another_block_of_the_path_to_the_same_place_in_its_block', 'an_earlier_record_of_this_wal_in_a_later_place_is_refused']
