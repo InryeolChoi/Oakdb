@@ -18,3 +18,6 @@ V7 SimFs: old blocks drawn before the landing is
   stale tail, sim and crash tests: missed
 V8 SimFs: a shift is ignored
   stale tail, sim and crash tests: caught ['a_shifted_copy_brings_another_block_of_the_path_to_the_same_place_in_its_block', 'an_earlier_record_of_this_wal_in_a_later_place_is_refused']
+# After adding a_seed_lands_the_writes_it_landed_before_old_blocks_came (pinned from origin/main):
+V7 SimFs: old blocks drawn before the landing is
+  sim tests: caught ['a_seed_lands_the_writes_it_landed_before_old_blocks_came']
