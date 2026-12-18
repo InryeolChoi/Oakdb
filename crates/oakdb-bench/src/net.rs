@@ -776,7 +776,8 @@ pub struct SchedUsage {
     /// CPU time, user and system, in ns, from the same source as the rest.
     pub cpu_ns: u64,
     /// Time its threads were ready to run but waited for a core, in ns:
-    /// macOS's `ri_runnable_time`, Linux's run delay in `schedstat`.
+    /// macOS's `ri_runnable_time` less the CPU time (it counts running
+    /// too), Linux's run delay in `schedstat`.
     pub runnable_ns: u64,
     /// CPU time on performance cores, in ns (macOS's `ri_user_ptime` and
     /// `ri_system_ptime`); `None` where cores are all alike.
@@ -867,9 +868,17 @@ fn sched_usage() -> Option<SchedUsage> {
     let (user, system) = (info.before_runnable[0], info.before_runnable[1]);
     Some(SchedUsage {
         cpu_ns: ns(user + system),
-        runnable_ns: ns(info.ri_runnable_time),
+        runnable_ns: waiting_ns(ns(info.ri_runnable_time), ns(user + system)),
         pcore_cpu_ns: Some(ns(info.ri_user_ptime + info.ri_system_ptime)),
     })
+}
+
+/// The time a process's threads waited for a core, from macOS's
+/// `ri_runnable_time`, which counts the time they ran as well (checked
+/// with spinning threads: see the test), and their CPU time.
+#[cfg(target_os = "macos")]
+fn waiting_ns(runnable_total_ns: u64, cpu_ns: u64) -> u64 {
+    runnable_total_ns.saturating_sub(cpu_ns)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1575,6 +1584,18 @@ mod tests {
         assert_eq!(std::mem::offset_of!(RusageInfoV6, ri_flags), 296);
         assert_eq!(std::mem::offset_of!(RusageInfoV6, ri_user_ptime), 304);
         assert_eq!(std::mem::offset_of!(RusageInfoV6, ri_system_ptime), 312);
+    }
+
+    /// `ri_runnable_time` counts running and waiting alike: one spinning
+    /// thread on an idle M3 for 2 s gave 2.01 s of it and 1.99 s of CPU;
+    /// 16 threads on 8 cores, 32.2 s and 15.5 s. The wait is the rest.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_wait_for_a_core_is_runnable_time_less_cpu_time() {
+        assert_eq!(waiting_ns(2_010, 1_990), 20);
+        assert_eq!(waiting_ns(32_160, 15_480), 16_680);
+        // Counted at slightly different moments: never below zero.
+        assert_eq!(waiting_ns(1_990, 2_010), 0);
     }
 
     /// Issue #97: a server that let a client in and never answered kept
