@@ -562,16 +562,34 @@ fn involuntary_context_switches_are_counted_apart() {
 fn the_schedulers_view_of_this_process_is_read() {
     // Other tests run in this process too, so the counts are checked
     // against getrusage's over the same stretch, not against the spin.
+    //
+    // Spin until 20 ms of CPU time have been counted, not for 20 ms of wall
+    // clock: on a busy runner the thread waits for a core for part of any
+    // stretch (issue #138: 12.4 ms of CPU and 24.7 ms waiting in 30 ms).
+    // The cap only stops a count that never grows from hanging the test.
+    const WANT_NS: u64 = 20_000_000;
+    const CAP: Duration = Duration::from_secs(5);
     let cpu_before = net::cpu_us();
     let before = net::SchedUsage::now().expect("read on macOS and Linux");
-    let spin = std::time::Instant::now();
-    while spin.elapsed() < Duration::from_millis(30) {
-        std::hint::spin_loop();
-    }
-    let after = net::SchedUsage::now().unwrap();
+    let started = std::time::Instant::now();
+    let after = loop {
+        let slice = std::time::Instant::now();
+        while slice.elapsed() < Duration::from_millis(1) {
+            std::hint::spin_loop();
+        }
+        let now = net::SchedUsage::now().unwrap();
+        if now.since(&before).cpu_ns >= WANT_NS {
+            break now;
+        }
+        assert!(
+            started.elapsed() < CAP,
+            "CPU time grew by less than {WANT_NS} ns in {CAP:?} of spinning: {:?}",
+            now.since(&before)
+        );
+    };
     let cpu_after = net::cpu_us();
     let grew = after.since(&before);
-    assert!(grew.cpu_ns >= 20_000_000, "{grew:?}");
+    assert!(grew.cpu_ns >= WANT_NS, "{grew:?}");
     // Not more than getrusage says around it: the same clock, in ns.
     assert!(
         grew.cpu_ns / 1000 <= (cpu_after - cpu_before) + 1000,
