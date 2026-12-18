@@ -10,6 +10,7 @@
 //! `docs/experiments/scripts/bench_concurrent.py` runs the rounds and does
 //! the statistics.
 
+pub mod clone_cost;
 pub mod net;
 pub mod sqlite_server;
 
