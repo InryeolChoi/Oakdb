@@ -1,0 +1,748 @@
+
+running 63 tests
+test io_async::after_shutdown_new_connections_are_refused ... ok
+test io_async::allowlist_refuses_with_0x46_before_hello ... ok
+test async_one_worker_a_held_sync_does_not_hold_up_a_read ... ok
+test io_async::connection_limit_refuses_with_0x45_before_hello ... ok
+test io_async::first_frame_not_hello_is_refused ... ok
+test differential_thread_and_async_answer_alike ... ok
+test io_async::disconnect_mid_frame_rolls_back ... ok
+test io_async::disconnect_rolls_back_an_open_transaction ... ok
+test io_async::hello_then_ready ... ok
+test differential_handshake_failures ... ok
+test async_one_worker_many_held_commits_do_not_hold_up_reads ... ok
+test io_async::malformed_hello_payload_closes ... ok
+test io_async::monitor_counts_connections ... ok
+test io_async::a_frame_trickled_byte_by_byte_is_read ... ok
+test io_async::non_utf8_sql_keeps_the_connection ... ok
+test io_async::queries_and_statement_errors_keep_the_connection ... ok
+test io_async::oversize_frame_closes_without_reading_the_body ... ok
+test io_async::rust_client_works ... ok
+test io_async::second_hello_closes ... ok
+test io_async::largest_frame_is_accepted ... ok
+test io_async::half_a_frame_in_a_transaction_times_out_with_0x47 ... ok
+test io_async::idle_outside_a_transaction_closes_with_0x48_when_on ... ok
+test io_async::idle_in_transaction_rolls_back_with_0x47 ... ok
+test io_async::three_hundred_clients_at_once ... ok
+test io_async::transactions_are_isolated_and_conflict_across_connections ... ok
+test io_async::unknown_command_closes ... ok
+test io_async::zero_length_frame_closes ... ok
+test io_async::wrong_magic_or_version_is_refused ... ok
+test io_thread::after_shutdown_new_connections_are_refused ... ok
+test io_thread::allowlist_refuses_with_0x46_before_hello ... ok
+test io_thread::connection_limit_refuses_with_0x45_before_hello ... ok
+test io_thread::disconnect_mid_frame_rolls_back ... ok
+test io_thread::disconnect_rolls_back_an_open_transaction ... ok
+test io_thread::first_frame_not_hello_is_refused ... ok
+test io_thread::a_frame_trickled_byte_by_byte_is_read ... ok
+test io_thread::hello_then_ready ... ok
+test io_thread::half_a_frame_in_a_transaction_times_out_with_0x47 ... ok
+test io_async::idle_outside_a_transaction_is_not_limited_by_default ... ok
+test io_thread::idle_in_transaction_rolls_back_with_0x47 ... ok
+test io_thread::largest_frame_is_accepted ... ok
+test io_thread::malformed_hello_payload_closes ... ok
+test io_thread::monitor_counts_connections ... ok
+test io_thread::non_utf8_sql_keeps_the_connection ... ok
+test io_thread::oversize_frame_closes_without_reading_the_body ... ok
+test io_thread::queries_and_statement_errors_keep_the_connection ... ok
+test io_thread::rust_client_works ... ok
+test io_thread::second_hello_closes ... ok
+test io_thread::idle_outside_a_transaction_closes_with_0x48_when_on ... ok
+test async_client_gone_during_held_commit ... ok
+test io_async::shutdown_sends_0x49_to_idle_and_unhandshaken_connections ... ok
+test io_async::shutdown_with_zero_grace_rolls_back ... ok
+test io_thread::three_hundred_clients_at_once ... FAILED
+test io_thread::transactions_are_isolated_and_conflict_across_connections ... ok
+test io_thread::unknown_command_closes ... ok
+test io_thread::wrong_magic_or_version_is_refused ... ok
+test io_thread::zero_length_frame_closes ... ok
+test io_async::shutdown_lets_a_transaction_finish_within_the_grace ... ok
+test io_async::shutdown_answers_a_commit_held_in_its_sync_first ... ok
+test io_thread::idle_outside_a_transaction_is_not_limited_by_default ... ok
+test io_thread::shutdown_sends_0x49_to_idle_and_unhandshaken_connections ... ok
+test io_thread::shutdown_answers_a_commit_held_in_its_sync_first ... ok
+test io_thread::shutdown_lets_a_transaction_finish_within_the_grace ... ok
+test io_thread::shutdown_with_zero_grace_rolls_back ... ok
+
+failures:
+
+---- io_thread::three_hundred_clients_at_once stdout ----
+oakdb: 127.0.0.1:58151 connected
+oakdb: 127.0.0.1:58152 connected
+oakdb: 127.0.0.1:58154 connected
+oakdb: 127.0.0.1:58153 connected
+oakdb: 127.0.0.1:58155 connected
+oakdb: 127.0.0.1:58156 connected
+oakdb: 127.0.0.1:58157 connected
+oakdb: 127.0.0.1:58158 connected
+oakdb: 127.0.0.1:58159 connected
+oakdb: 127.0.0.1:58160 connected
+oakdb: 127.0.0.1:58161 connected
+oakdb: 127.0.0.1:58162 connected
+oakdb: 127.0.0.1:58163 connected
+oakdb: 127.0.0.1:58164 connected
+oakdb: 127.0.0.1:58165 connected
+oakdb: 127.0.0.1:58166 connected
+oakdb: 127.0.0.1:58167 connected
+oakdb: 127.0.0.1:58168 connected
+oakdb: 127.0.0.1:58169 connected
+oakdb: 127.0.0.1:58170 connected
+oakdb: 127.0.0.1:58172 connected
+oakdb: 127.0.0.1:58171 connected
+oakdb: 127.0.0.1:58173 connected
+oakdb: 127.0.0.1:58174 connected
+oakdb: 127.0.0.1:58175 connected
+oakdb: 127.0.0.1:58176 connected
+oakdb: 127.0.0.1:58177 connected
+oakdb: 127.0.0.1:58178 connected
+oakdb: 127.0.0.1:58179 connected
+oakdb: 127.0.0.1:58180 connected
+oakdb: 127.0.0.1:58181 connected
+oakdb: 127.0.0.1:58182 connected
+oakdb: 127.0.0.1:58183 connected
+oakdb: 127.0.0.1:58184 connected
+oakdb: 127.0.0.1:58185 connected
+oakdb: 127.0.0.1:58186 connected
+oakdb: 127.0.0.1:58188 connected
+oakdb: 127.0.0.1:58187 connected
+oakdb: 127.0.0.1:58189 connected
+oakdb: 127.0.0.1:58190 connected
+oakdb: 127.0.0.1:58191 connected
+oakdb: 127.0.0.1:58192 connected
+oakdb: 127.0.0.1:58193 connected
+oakdb: 127.0.0.1:58194 connected
+oakdb: 127.0.0.1:58195 connected
+
+thread '<unnamed>' (41595103) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread '<unnamed>' (41595104) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595101) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595105) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595106) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595107) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595108) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595110) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595109) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595112) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595113) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595111) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595115) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595114) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595116) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595117) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595118) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595119) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595120) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595121) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595123) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595122) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595125) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595124) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595126) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595127) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595128) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595129) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595131) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595130) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595132) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595133) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595134) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595135) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595137) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595136) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595141) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595140) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595142) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595143) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595144) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595146) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595145) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595147) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595148) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595149) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595151) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595150) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595154) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595153) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595152) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595155) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595158) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595156) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595157) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595160) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595159) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595161) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+
+thread '<unnamed>' (41595162) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+oakdb: 127.0.0.1:58231 connected
+oakdb: 127.0.0.1:58232 connected
+
+thread '<unnamed>' (41595163) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+oakdb: 127.0.0.1:58234 connected
+
+thread '<unnamed>' (41595164) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+oakdb: 127.0.0.1:58235 connected
+oakdb: 127.0.0.1:58236 connected
+oakdb: 127.0.0.1:58237 connected
+
+thread '<unnamed>' (41595034) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+oakdb: 127.0.0.1:58238 connected
+oakdb: 127.0.0.1:58239 connected
+
+thread '<unnamed>' (41595064) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+oakdb: 127.0.0.1:58240 connected
+oakdb: 127.0.0.1:58241 connected
+oakdb: 127.0.0.1:58242 connected
+oakdb: 127.0.0.1:58243 connected
+oakdb: 127.0.0.1:58244 connected
+oakdb: 127.0.0.1:58245 connected
+oakdb: 127.0.0.1:58196 connected
+oakdb: 127.0.0.1:58197 connected
+oakdb: 127.0.0.1:58198 connected
+oakdb: 127.0.0.1:58199 connected
+oakdb: 127.0.0.1:58200 connected
+
+thread '<unnamed>' (41595102) panicked at crates/oakdb-server/tests/blind28_async.rs:87:42:
+called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" }
+oakdb: 127.0.0.1:58201 connected
+oakdb: 127.0.0.1:58202 connected
+oakdb: 127.0.0.1:58203 connected
+oakdb: 127.0.0.1:58204 connected
+oakdb: 127.0.0.1:58246 connected
+oakdb: 127.0.0.1:58205 connected
+oakdb: 127.0.0.1:58206 connected
+oakdb: 127.0.0.1:58207 connected
+oakdb: 127.0.0.1:58208 connected
+oakdb: 127.0.0.1:58209 connected
+oakdb: 127.0.0.1:58210 connected
+oakdb: 127.0.0.1:58211 connected
+oakdb: 127.0.0.1:58247 connected
+oakdb: 127.0.0.1:58212 connected
+oakdb: 127.0.0.1:58213 connected
+oakdb: 127.0.0.1:58214 connected
+oakdb: 127.0.0.1:58248 connected
+oakdb: 127.0.0.1:58215 connected
+oakdb: 127.0.0.1:58216 connected
+oakdb: 127.0.0.1:58217 connected
+oakdb: 127.0.0.1:58218 connected
+oakdb: 127.0.0.1:58249 connected
+oakdb: 127.0.0.1:58220 connected
+oakdb: 127.0.0.1:58250 connected
+oakdb: 127.0.0.1:58219 connected
+oakdb: 127.0.0.1:58221 connected
+oakdb: 127.0.0.1:58222 connected
+oakdb: 127.0.0.1:58223 connected
+oakdb: 127.0.0.1:58224 connected
+oakdb: 127.0.0.1:58251 connected
+oakdb: 127.0.0.1:58226 connected
+oakdb: 127.0.0.1:58225 connected
+oakdb: 127.0.0.1:58227 connected
+oakdb: 127.0.0.1:58228 connected
+oakdb: 127.0.0.1:58229 connected
+oakdb: 127.0.0.1:58230 connected
+oakdb: 127.0.0.1:58233 connected
+oakdb: 127.0.0.1:58252 connected
+oakdb: 127.0.0.1:58253 connected
+oakdb: 127.0.0.1:58254 connected
+oakdb: 127.0.0.1:58255 connected
+oakdb: 127.0.0.1:58256 connected
+oakdb: 127.0.0.1:58258 connected
+oakdb: 127.0.0.1:58257 connected
+oakdb: 127.0.0.1:58259 connected
+oakdb: 127.0.0.1:58260 connected
+oakdb: 127.0.0.1:58261 connected
+oakdb: 127.0.0.1:58262 connected
+oakdb: 127.0.0.1:58263 connected
+oakdb: 127.0.0.1:58264 connected
+oakdb: 127.0.0.1:58266 connected
+oakdb: 127.0.0.1:58267 connected
+oakdb: 127.0.0.1:58265 connected
+oakdb: 127.0.0.1:58268 connected
+oakdb: 127.0.0.1:58269 connected
+oakdb: 127.0.0.1:58270 connected
+oakdb: 127.0.0.1:58271 connected
+oakdb: 127.0.0.1:58272 connected
+oakdb: 127.0.0.1:58273 connected
+oakdb: 127.0.0.1:58274 connected
+oakdb: 127.0.0.1:58275 connected
+oakdb: 127.0.0.1:58276 connected
+oakdb: 127.0.0.1:58277 connected
+oakdb: 127.0.0.1:58278 connected
+oakdb: 127.0.0.1:58279 connected
+oakdb: 127.0.0.1:58280 connected
+oakdb: 127.0.0.1:58281 connected
+oakdb: 127.0.0.1:58282 connected
+oakdb: 127.0.0.1:58283 connected
+oakdb: 127.0.0.1:58284 connected
+oakdb: 127.0.0.1:58285 connected
+oakdb: 127.0.0.1:58286 connected
+oakdb: 127.0.0.1:58287 connected
+oakdb: 127.0.0.1:58288 connected
+oakdb: 127.0.0.1:58289 connected
+oakdb: 127.0.0.1:58290 connected
+oakdb: 127.0.0.1:58291 connected
+oakdb: 127.0.0.1:58292 connected
+oakdb: 127.0.0.1:58293 connected
+oakdb: 127.0.0.1:58294 connected
+oakdb: 127.0.0.1:58295 connected
+oakdb: 127.0.0.1:58296 connected
+oakdb: 127.0.0.1:58297 connected
+oakdb: 127.0.0.1:58298 connected
+oakdb: 127.0.0.1:58299 connected
+oakdb: 127.0.0.1:58300 connected
+oakdb: 127.0.0.1:58301 connected
+oakdb: 127.0.0.1:58302 connected
+oakdb: 127.0.0.1:58303 connected
+oakdb: 127.0.0.1:58304 connected
+oakdb: 127.0.0.1:58305 connected
+oakdb: 127.0.0.1:58306 connected
+oakdb: 127.0.0.1:58307 connected
+oakdb: 127.0.0.1:58308 connected
+oakdb: 127.0.0.1:58309 connected
+oakdb: 127.0.0.1:58310 connected
+oakdb: 127.0.0.1:58311 connected
+oakdb: 127.0.0.1:58312 connected
+oakdb: 127.0.0.1:58313 connected
+oakdb: 127.0.0.1:58314 connected
+oakdb: 127.0.0.1:58315 connected
+oakdb: 127.0.0.1:58316 connected
+oakdb: 127.0.0.1:58318 connected
+oakdb: 127.0.0.1:58317 connected
+oakdb: 127.0.0.1:58319 connected
+oakdb: 127.0.0.1:58320 connected
+oakdb: 127.0.0.1:58321 connected
+oakdb: 127.0.0.1:58322 connected
+oakdb: 127.0.0.1:58323 connected
+oakdb: 127.0.0.1:58324 connected
+oakdb: 127.0.0.1:58390 connected
+oakdb: 127.0.0.1:58389 connected
+oakdb: 127.0.0.1:58391 connected
+oakdb: 127.0.0.1:58392 connected
+oakdb: 127.0.0.1:58393 connected
+oakdb: 127.0.0.1:58394 connected
+oakdb: 127.0.0.1:58395 connected
+oakdb: 127.0.0.1:58396 connected
+oakdb: 127.0.0.1:58397 connected
+oakdb: 127.0.0.1:58398 connected
+oakdb: 127.0.0.1:58399 connected
+oakdb: 127.0.0.1:58400 connected
+oakdb: 127.0.0.1:58401 connected
+oakdb: 127.0.0.1:58402 connected
+oakdb: 127.0.0.1:58403 connected
+oakdb: 127.0.0.1:58404 connected
+oakdb: 127.0.0.1:58405 connected
+oakdb: 127.0.0.1:58406 connected
+oakdb: 127.0.0.1:58408 connected
+oakdb: 127.0.0.1:58407 connected
+oakdb: 127.0.0.1:58409 connected
+oakdb: 127.0.0.1:58410 connected
+oakdb: 127.0.0.1:58411 connected
+oakdb: 127.0.0.1:58412 connected
+oakdb: 127.0.0.1:58413 connected
+oakdb: 127.0.0.1:58414 connected
+oakdb: 127.0.0.1:58415 connected
+oakdb: 127.0.0.1:58416 connected
+oakdb: 127.0.0.1:58417 connected
+oakdb: 127.0.0.1:58418 connected
+oakdb: 127.0.0.1:58419 connected
+oakdb: 127.0.0.1:58420 connected
+oakdb: 127.0.0.1:58421 connected
+oakdb: 127.0.0.1:58422 connected
+oakdb: 127.0.0.1:58423 connected
+oakdb: 127.0.0.1:58424 connected
+oakdb: 127.0.0.1:58425 connected
+oakdb: 127.0.0.1:58426 connected
+oakdb: 127.0.0.1:58427 connected
+oakdb: 127.0.0.1:58428 connected
+oakdb: 127.0.0.1:58429 connected
+oakdb: 127.0.0.1:58430 connected
+oakdb: 127.0.0.1:58431 connected
+oakdb: 127.0.0.1:58432 connected
+oakdb: 127.0.0.1:58433 connected
+oakdb: 127.0.0.1:58434 connected
+oakdb: 127.0.0.1:58435 connected
+oakdb: 127.0.0.1:58436 connected
+oakdb: 127.0.0.1:58437 connected
+oakdb: 127.0.0.1:58438 connected
+oakdb: 127.0.0.1:58439 connected
+oakdb: 127.0.0.1:58440 connected
+oakdb: 127.0.0.1:58441 connected
+oakdb: 127.0.0.1:58442 connected
+oakdb: 127.0.0.1:58443 connected
+oakdb: 127.0.0.1:58444 connected
+oakdb: 127.0.0.1:58445 connected
+oakdb: 127.0.0.1:58446 connected
+oakdb: 127.0.0.1:58447 connected
+oakdb: 127.0.0.1:58448 connected
+oakdb: 127.0.0.1:58449 connected
+oakdb: 127.0.0.1:58450 connected
+oakdb: 127.0.0.1:58451 connected
+oakdb: 127.0.0.1:58202 disconnected
+oakdb: 127.0.0.1:58154 disconnected
+oakdb: 127.0.0.1:58235 disconnected
+oakdb: 127.0.0.1:58152 disconnected
+oakdb: 127.0.0.1:58234 disconnected
+oakdb: 127.0.0.1:58213 disconnected
+oakdb: 127.0.0.1:58241 disconnected
+oakdb: 127.0.0.1:58192 disconnected
+oakdb: 127.0.0.1:58191 disconnected
+oakdb: 127.0.0.1:58242 disconnected
+oakdb: 127.0.0.1:58157 disconnected
+oakdb: 127.0.0.1:58182 disconnected
+oakdb: 127.0.0.1:58158 disconnected
+oakdb: 127.0.0.1:58246 disconnected
+oakdb: 127.0.0.1:58172 disconnected
+oakdb: 127.0.0.1:58451 disconnected
+oakdb: 127.0.0.1:58218 disconnected
+oakdb: 127.0.0.1:58180 disconnected
+oakdb: 127.0.0.1:58160 disconnected
+oakdb: 127.0.0.1:58159 disconnected
+oakdb: 127.0.0.1:58201 disconnected
+oakdb: 127.0.0.1:58168 disconnected
+oakdb: 127.0.0.1:58170 disconnected
+oakdb: 127.0.0.1:58189 disconnected
+oakdb: 127.0.0.1:58183 disconnected
+oakdb: 127.0.0.1:58193 disconnected
+oakdb: 127.0.0.1:58215 disconnected
+oakdb: 127.0.0.1:58195 disconnected
+oakdb: 127.0.0.1:58186 disconnected
+oakdb: 127.0.0.1:58194 disconnected
+oakdb: 127.0.0.1:58239 disconnected
+oakdb: 127.0.0.1:58164 disconnected
+oakdb: 127.0.0.1:58196 disconnected
+oakdb: 127.0.0.1:58204 disconnected
+oakdb: 127.0.0.1:58197 disconnected
+oakdb: 127.0.0.1:58244 disconnected
+oakdb: 127.0.0.1:58207 disconnected
+oakdb: 127.0.0.1:58206 disconnected
+oakdb: 127.0.0.1:58210 disconnected
+oakdb: 127.0.0.1:58212 disconnected
+oakdb: 127.0.0.1:58153 disconnected
+oakdb: 127.0.0.1:58211 disconnected
+oakdb: 127.0.0.1:58162 disconnected
+oakdb: 127.0.0.1:58155 disconnected
+oakdb: 127.0.0.1:58156 disconnected
+oakdb: 127.0.0.1:58219 disconnected
+oakdb: 127.0.0.1:58166 disconnected
+oakdb: 127.0.0.1:58249 disconnected
+oakdb: 127.0.0.1:58161 disconnected
+oakdb: 127.0.0.1:58165 disconnected
+oakdb: 127.0.0.1:58184 disconnected
+oakdb: 127.0.0.1:58399 disconnected
+oakdb: 127.0.0.1:58404 disconnected
+oakdb: 127.0.0.1:58176 disconnected
+oakdb: 127.0.0.1:58276 disconnected
+oakdb: 127.0.0.1:58309 disconnected
+oakdb: 127.0.0.1:58208 disconnected
+oakdb: 127.0.0.1:58264 disconnected
+oakdb: 127.0.0.1:58169 disconnected
+oakdb: 127.0.0.1:58243 disconnected
+oakdb: 127.0.0.1:58305 disconnected
+oakdb: 127.0.0.1:58269 disconnected
+oakdb: 127.0.0.1:58256 disconnected
+oakdb: 127.0.0.1:58198 disconnected
+oakdb: 127.0.0.1:58222 disconnected
+oakdb: 127.0.0.1:58185 disconnected
+oakdb: 127.0.0.1:58281 disconnected
+oakdb: 127.0.0.1:58174 disconnected
+oakdb: 127.0.0.1:58167 disconnected
+oakdb: 127.0.0.1:58223 disconnected
+oakdb: 127.0.0.1:58173 disconnected
+oakdb: 127.0.0.1:58171 disconnected
+oakdb: 127.0.0.1:58224 disconnected
+oakdb: 127.0.0.1:58225 disconnected
+oakdb: 127.0.0.1:58407 disconnected
+oakdb: 127.0.0.1:58230 disconnected
+oakdb: 127.0.0.1:58175 disconnected
+oakdb: 127.0.0.1:58178 disconnected
+oakdb: 127.0.0.1:58179 disconnected
+oakdb: 127.0.0.1:58228 disconnected
+oakdb: 127.0.0.1:58177 disconnected
+oakdb: 127.0.0.1:58181 disconnected
+oakdb: 127.0.0.1:58411 disconnected
+oakdb: 127.0.0.1:58253 disconnected
+oakdb: 127.0.0.1:58232 disconnected
+oakdb: 127.0.0.1:58188 disconnected
+oakdb: 127.0.0.1:58231 disconnected
+oakdb: 127.0.0.1:58233 disconnected
+oakdb: 127.0.0.1:58240 disconnected
+oakdb: 127.0.0.1:58236 disconnected
+oakdb: 127.0.0.1:58187 disconnected
+oakdb: 127.0.0.1:58238 disconnected
+oakdb: 127.0.0.1:58258 disconnected
+oakdb: 127.0.0.1:58190 disconnected
+oakdb: 127.0.0.1:58259 disconnected
+oakdb: 127.0.0.1:58267 disconnected
+oakdb: 127.0.0.1:58237 disconnected
+oakdb: 127.0.0.1:58299 disconnected
+oakdb: 127.0.0.1:58245 disconnected
+oakdb: 127.0.0.1:58199 disconnected
+oakdb: 127.0.0.1:58200 disconnected
+oakdb: 127.0.0.1:58203 disconnected
+oakdb: 127.0.0.1:58205 disconnected
+oakdb: 127.0.0.1:58272 disconnected
+oakdb: 127.0.0.1:58209 disconnected
+oakdb: 127.0.0.1:58275 disconnected
+oakdb: 127.0.0.1:58247 disconnected
+oakdb: 127.0.0.1:58216 disconnected
+oakdb: 127.0.0.1:58248 disconnected
+oakdb: 127.0.0.1:58277 disconnected
+oakdb: 127.0.0.1:58214 disconnected
+oakdb: 127.0.0.1:58217 disconnected
+oakdb: 127.0.0.1:58220 disconnected
+oakdb: 127.0.0.1:58250 disconnected
+oakdb: 127.0.0.1:58163 disconnected
+oakdb: 127.0.0.1:58221 disconnected
+oakdb: 127.0.0.1:58251 disconnected
+oakdb: 127.0.0.1:58289 disconnected
+oakdb: 127.0.0.1:58226 disconnected
+oakdb: 127.0.0.1:58227 disconnected
+oakdb: 127.0.0.1:58290 disconnected
+oakdb: 127.0.0.1:58266 disconnected
+oakdb: 127.0.0.1:58229 disconnected
+oakdb: 127.0.0.1:58254 disconnected
+oakdb: 127.0.0.1:58273 disconnected
+oakdb: 127.0.0.1:58293 disconnected
+oakdb: 127.0.0.1:58274 disconnected
+oakdb: 127.0.0.1:58252 disconnected
+oakdb: 127.0.0.1:58312 disconnected
+oakdb: 127.0.0.1:58257 disconnected
+oakdb: 127.0.0.1:58255 disconnected
+oakdb: 127.0.0.1:58279 disconnected
+oakdb: 127.0.0.1:58261 disconnected
+oakdb: 127.0.0.1:58260 disconnected
+oakdb: 127.0.0.1:58282 disconnected
+oakdb: 127.0.0.1:58262 disconnected
+oakdb: 127.0.0.1:58401 disconnected
+oakdb: 127.0.0.1:58263 disconnected
+oakdb: 127.0.0.1:58303 disconnected
+oakdb: 127.0.0.1:58400 disconnected
+oakdb: 127.0.0.1:58304 disconnected
+oakdb: 127.0.0.1:58268 disconnected
+oakdb: 127.0.0.1:58265 disconnected
+oakdb: 127.0.0.1:58270 disconnected
+oakdb: 127.0.0.1:58308 disconnected
+oakdb: 127.0.0.1:58396 disconnected
+oakdb: 127.0.0.1:58280 disconnected
+oakdb: 127.0.0.1:58271 disconnected
+oakdb: 127.0.0.1:58284 disconnected
+oakdb: 127.0.0.1:58406 disconnected
+oakdb: 127.0.0.1:58278 disconnected
+oakdb: 127.0.0.1:58283 disconnected
+oakdb: 127.0.0.1:58402 disconnected
+oakdb: 127.0.0.1:58398 disconnected
+oakdb: 127.0.0.1:58412 disconnected
+oakdb: 127.0.0.1:58285 disconnected
+oakdb: 127.0.0.1:58397 disconnected
+oakdb: 127.0.0.1:58287 disconnected
+oakdb: 127.0.0.1:58286 disconnected
+oakdb: 127.0.0.1:58313 disconnected
+oakdb: 127.0.0.1:58409 disconnected
+oakdb: 127.0.0.1:58288 disconnected
+oakdb: 127.0.0.1:58291 disconnected
+oakdb: 127.0.0.1:58410 disconnected
+oakdb: 127.0.0.1:58294 disconnected
+oakdb: 127.0.0.1:58295 disconnected
+oakdb: 127.0.0.1:58415 disconnected
+oakdb: 127.0.0.1:58405 disconnected
+oakdb: 127.0.0.1:58315 disconnected
+oakdb: 127.0.0.1:58297 disconnected
+oakdb: 127.0.0.1:58300 disconnected
+oakdb: 127.0.0.1:58321 disconnected
+oakdb: 127.0.0.1:58306 disconnected
+oakdb: 127.0.0.1:58301 disconnected
+oakdb: 127.0.0.1:58298 disconnected
+oakdb: 127.0.0.1:58414 disconnected
+oakdb: 127.0.0.1:58389 disconnected
+oakdb: 127.0.0.1:58413 disconnected
+
+thread 'io_thread::three_hundred_clients_at_once' (41594892) panicked at crates/oakdb-server/tests/blind28_async.rs:670:5:
+64 of 300 failed: ["client 112: called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: \"Connection reset by peer\" }", "client 138: called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: \"Connection reset by peer\" }", "client 175: called `Result::unwrap()` on an `Err` value: Os { code: 54, kind: ConnectionReset, message: \"Connection reset by peer\" }"]
+oakdb: 127.0.0.1:58417 disconnected
+oakdb: 127.0.0.1:58423 disconnected
+oakdb: 127.0.0.1:58392 disconnected
+oakdb: 127.0.0.1:58393 disconnected
+oakdb: 127.0.0.1:58403 disconnected
+oakdb: 127.0.0.1:58437 disconnected
+oakdb: 127.0.0.1:58441 disconnected
+oakdb: 127.0.0.1:58444 disconnected
+oakdb: 127.0.0.1:58391 disconnected
+oakdb: 127.0.0.1:58429 disconnected
+oakdb: 127.0.0.1:58302 disconnected
+oakdb: 127.0.0.1:58428 disconnected
+oakdb: 127.0.0.1:58416 disconnected
+oakdb: 127.0.0.1:58323 disconnected
+oakdb: 127.0.0.1:58317 disconnected
+oakdb: 127.0.0.1:58311 disconnected
+oakdb: 127.0.0.1:58433 disconnected
+oakdb: 127.0.0.1:58420 disconnected
+oakdb: 127.0.0.1:58418 disconnected
+oakdb: 127.0.0.1:58316 disconnected
+oakdb: 127.0.0.1:58419 disconnected
+oakdb: 127.0.0.1:58314 disconnected
+oakdb: 127.0.0.1:58318 disconnected
+oakdb: 127.0.0.1:58324 disconnected
+oakdb: 127.0.0.1:58421 disconnected
+oakdb: 127.0.0.1:58424 disconnected
+oakdb: 127.0.0.1:58322 disconnected
+oakdb: 127.0.0.1:58425 disconnected
+oakdb: 127.0.0.1:58422 disconnected
+oakdb: 127.0.0.1:58447 disconnected
+oakdb: 127.0.0.1:58427 disconnected
+oakdb: 127.0.0.1:58450 disconnected
+oakdb: 127.0.0.1:58394 disconnected
+oakdb: 127.0.0.1:58390 disconnected
+oakdb: 127.0.0.1:58426 disconnected
+oakdb: 127.0.0.1:58431 disconnected
+oakdb: 127.0.0.1:58430 disconnected
+oakdb: 127.0.0.1:58292 disconnected
+oakdb: 127.0.0.1:58408 disconnected
+oakdb: 127.0.0.1:58432 disconnected
+oakdb: 127.0.0.1:58296 disconnected
+oakdb: 127.0.0.1:58434 disconnected
+oakdb: 127.0.0.1:58320 disconnected
+oakdb: 127.0.0.1:58436 disconnected
+oakdb: 127.0.0.1:58310 disconnected
+oakdb: 127.0.0.1:58435 disconnected
+oakdb: 127.0.0.1:58307 disconnected
+oakdb: 127.0.0.1:58438 disconnected
+oakdb: 127.0.0.1:58440 disconnected
+oakdb: 127.0.0.1:58443 disconnected
+oakdb: 127.0.0.1:58439 disconnected
+oakdb: 127.0.0.1:58319 disconnected
+oakdb: 127.0.0.1:58448 disconnected
+oakdb: 127.0.0.1:58445 disconnected
+oakdb: 127.0.0.1:58446 disconnected
+oakdb: 127.0.0.1:58442 disconnected
+oakdb: 127.0.0.1:58449 disconnected
+oakdb: 127.0.0.1:58395 disconnected
+oakdb: 127.0.0.1:58151 disconnected
+oakdb: shutting down: 0 connections, 0 in a transaction; waiting up to 10s for transactions
+oakdb: checkpointed and closed
+
+
+failures:
+    io_thread::three_hundred_clients_at_once
+
+test result: FAILED. 62 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 2.41s
+

@@ -627,24 +627,23 @@ fn three_hundred_clients_at_once(io: Io) {
     let (_fs, srv) = start(io, |_| {});
     let mut setup = Raw::hello(srv.addr);
     setup.query("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+    // All 300 are connected, with the handshake done, before any asks
+    // anything: 300 open at once. They connect one after another, as the
+    // other 300-client tests do. 300 connecting in the same instant
+    // overflow the system's queue of 128 waiting clients, and macOS then
+    // resets some of them before the server ever sees them (experiment
+    // 0029): that tests the system, not the server.
+    let clients: Vec<Raw> = (0..300).map(|_| Raw::hello(srv.addr)).collect();
     let barrier = Arc::new(std::sync::Barrier::new(300));
-    let addr = srv.addr;
-    let handles: Vec<_> = (0..300)
-        .map(|i| {
+    let handles: Vec<_> = clients
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut c)| {
             let barrier = Arc::clone(&barrier);
             thread::Builder::new()
                 .stack_size(256 * 1024)
                 .spawn(move || -> Result<Response, String> {
-                    // Every thread reaches the barrier, even one whose
-                    // connect failed, so a failure cannot hang the rest.
-                    let c = std::panic::catch_unwind(|| Raw::hello(addr));
                     barrier.wait();
-                    let mut c = c.map_err(|e| {
-                        e.downcast_ref::<String>()
-                            .cloned()
-                            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-                            .unwrap_or_default()
-                    })?;
                     match c.query(&format!("INSERT INTO t VALUES ({i})")) {
                         Response::Affected(1) => {}
                         other => return Err(format!("insert: {other:?}")),

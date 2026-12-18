@@ -1,0 +1,771 @@
+
+running 63 tests
+test io_async::after_shutdown_new_connections_are_refused ... ok
+test io_async::allowlist_refuses_with_0x46_before_hello ... ok
+test io_async::connection_limit_refuses_with_0x45_before_hello ... ok
+test async_one_worker_a_held_sync_does_not_hold_up_a_read ... ok
+test io_async::first_frame_not_hello_is_refused ... ok
+test io_async::disconnect_mid_frame_rolls_back ... ok
+test io_async::disconnect_rolls_back_an_open_transaction ... ok
+test differential_thread_and_async_answer_alike ... ok
+test io_async::hello_then_ready ... ok
+test differential_handshake_failures ... ok
+test async_one_worker_many_held_commits_do_not_hold_up_reads ... ok
+test io_async::malformed_hello_payload_closes ... ok
+test io_async::a_frame_trickled_byte_by_byte_is_read ... ok
+test io_async::monitor_counts_connections ... ok
+test io_async::non_utf8_sql_keeps_the_connection ... ok
+test io_async::oversize_frame_closes_without_reading_the_body ... ok
+test io_async::queries_and_statement_errors_keep_the_connection ... ok
+test io_async::rust_client_works ... ok
+test io_async::second_hello_closes ... ok
+test io_async::largest_frame_is_accepted ... ok
+test io_async::half_a_frame_in_a_transaction_times_out_with_0x47 ... ok
+test io_async::idle_outside_a_transaction_closes_with_0x48_when_on ... ok
+test io_async::idle_in_transaction_rolls_back_with_0x47 ... ok
+test io_async::three_hundred_clients_at_once ... ok
+test io_async::unknown_command_closes ... ok
+test io_async::transactions_are_isolated_and_conflict_across_connections ... ok
+test io_async::wrong_magic_or_version_is_refused ... ok
+test io_async::zero_length_frame_closes ... ok
+test io_thread::after_shutdown_new_connections_are_refused ... ok
+test io_thread::allowlist_refuses_with_0x46_before_hello ... ok
+test io_thread::connection_limit_refuses_with_0x45_before_hello ... ok
+test io_thread::disconnect_mid_frame_rolls_back ... ok
+test io_thread::disconnect_rolls_back_an_open_transaction ... ok
+test io_thread::first_frame_not_hello_is_refused ... ok
+test io_thread::a_frame_trickled_byte_by_byte_is_read ... ok
+test io_thread::hello_then_ready ... ok
+test io_thread::half_a_frame_in_a_transaction_times_out_with_0x47 ... ok
+test io_async::idle_outside_a_transaction_is_not_limited_by_default ... ok
+test io_thread::idle_in_transaction_rolls_back_with_0x47 ... ok
+test io_thread::largest_frame_is_accepted ... ok
+test io_thread::malformed_hello_payload_closes ... ok
+test io_thread::monitor_counts_connections ... ok
+test io_thread::non_utf8_sql_keeps_the_connection ... ok
+test io_thread::oversize_frame_closes_without_reading_the_body ... ok
+test io_thread::queries_and_statement_errors_keep_the_connection ... ok
+test io_thread::rust_client_works ... ok
+test io_thread::second_hello_closes ... ok
+test io_thread::idle_outside_a_transaction_closes_with_0x48_when_on ... ok
+test async_client_gone_during_held_commit ... ok
+test io_async::shutdown_sends_0x49_to_idle_and_unhandshaken_connections ... ok
+test io_async::shutdown_with_zero_grace_rolls_back ... ok
+test io_thread::three_hundred_clients_at_once ... FAILED
+test io_thread::transactions_are_isolated_and_conflict_across_connections ... ok
+test io_thread::unknown_command_closes ... ok
+test io_thread::wrong_magic_or_version_is_refused ... ok
+test io_thread::zero_length_frame_closes ... ok
+test io_thread::idle_outside_a_transaction_is_not_limited_by_default ... ok
+test io_async::shutdown_lets_a_transaction_finish_within_the_grace ... ok
+test io_async::shutdown_answers_a_commit_held_in_its_sync_first ... ok
+test io_thread::shutdown_answers_a_commit_held_in_its_sync_first ... ok
+test io_thread::shutdown_sends_0x49_to_idle_and_unhandshaken_connections ... ok
+test io_thread::shutdown_lets_a_transaction_finish_within_the_grace ... ok
+test io_thread::shutdown_with_zero_grace_rolls_back ... ok
+
+failures:
+
+---- io_thread::three_hundred_clients_at_once stdout ----
+oakdb: 127.0.0.1:60234 connected
+oakdb: 127.0.0.1:60235 connected
+oakdb: 127.0.0.1:60236 connected
+oakdb: 127.0.0.1:60237 connected
+oakdb: 127.0.0.1:60238 connected
+oakdb: 127.0.0.1:60239 connected
+oakdb: 127.0.0.1:60240 connected
+oakdb: 127.0.0.1:60241 connected
+oakdb: 127.0.0.1:60243 connected
+oakdb: 127.0.0.1:60242 connected
+oakdb: 127.0.0.1:60245 connected
+oakdb: 127.0.0.1:60244 connected
+oakdb: 127.0.0.1:60247 connected
+oakdb: 127.0.0.1:60248 connected
+oakdb: 127.0.0.1:60250 connected
+oakdb: 127.0.0.1:60251 connected
+oakdb: 127.0.0.1:60252 connected
+oakdb: 127.0.0.1:60253 connected
+oakdb: 127.0.0.1:60254 connected
+oakdb: 127.0.0.1:60256 connected
+oakdb: 127.0.0.1:60255 connected
+oakdb: 127.0.0.1:60257 connected
+oakdb: 127.0.0.1:60246 connected
+oakdb: 127.0.0.1:60249 connected
+oakdb: 127.0.0.1:60258 connected
+oakdb: 127.0.0.1:60259 connected
+oakdb: 127.0.0.1:60260 connected
+oakdb: 127.0.0.1:60261 connected
+oakdb: 127.0.0.1:60262 connected
+oakdb: 127.0.0.1:60263 connected
+oakdb: 127.0.0.1:60264 connected
+oakdb: 127.0.0.1:60265 connected
+oakdb: 127.0.0.1:60266 connected
+oakdb: 127.0.0.1:60268 connected
+oakdb: 127.0.0.1:60267 connected
+oakdb: 127.0.0.1:60269 connected
+oakdb: 127.0.0.1:60271 connected
+oakdb: 127.0.0.1:60270 connected
+oakdb: 127.0.0.1:60272 connected
+oakdb: 127.0.0.1:60273 connected
+oakdb: 127.0.0.1:60274 connected
+oakdb: 127.0.0.1:60275 connected
+oakdb: 127.0.0.1:60276 connected
+oakdb: 127.0.0.1:60277 connected
+oakdb: 127.0.0.1:60278 connected
+oakdb: 127.0.0.1:60279 connected
+oakdb: 127.0.0.1:60280 connected
+oakdb: 127.0.0.1:60281 connected
+oakdb: 127.0.0.1:60282 connected
+oakdb: 127.0.0.1:60283 connected
+oakdb: 127.0.0.1:60284 connected
+oakdb: 127.0.0.1:60285 connected
+oakdb: 127.0.0.1:60286 connected
+oakdb: 127.0.0.1:60287 connected
+oakdb: 127.0.0.1:60288 connected
+oakdb: 127.0.0.1:60289 connected
+oakdb: 127.0.0.1:60291 connected
+oakdb: 127.0.0.1:60290 connected
+oakdb: 127.0.0.1:60292 connected
+oakdb: 127.0.0.1:60294 connected
+oakdb: 127.0.0.1:60293 connected
+oakdb: 127.0.0.1:60295 connected
+oakdb: 127.0.0.1:60296 connected
+oakdb: 127.0.0.1:60297 connected
+oakdb: 127.0.0.1:60298 connected
+oakdb: 127.0.0.1:60299 connected
+oakdb: 127.0.0.1:60301 connected
+oakdb: 127.0.0.1:60300 connected
+oakdb: 127.0.0.1:60313 connected
+oakdb: 127.0.0.1:60302 connected
+oakdb: 127.0.0.1:60303 connected
+oakdb: 127.0.0.1:60304 connected
+oakdb: 127.0.0.1:60320 connected
+oakdb: 127.0.0.1:60305 connected
+oakdb: 127.0.0.1:60322 connected
+oakdb: 127.0.0.1:60306 connected
+oakdb: 127.0.0.1:60307 connected
+oakdb: 127.0.0.1:60308 connected
+oakdb: 127.0.0.1:60309 connected
+oakdb: 127.0.0.1:60310 connected
+oakdb: 127.0.0.1:60311 connected
+oakdb: 127.0.0.1:60312 connected
+oakdb: 127.0.0.1:60315 connected
+oakdb: 127.0.0.1:60316 connected
+oakdb: 127.0.0.1:60317 connected
+oakdb: 127.0.0.1:60314 connected
+oakdb: 127.0.0.1:60318 connected
+oakdb: 127.0.0.1:60319 connected
+oakdb: 127.0.0.1:60324 connected
+oakdb: 127.0.0.1:60321 connected
+oakdb: 127.0.0.1:60326 connected
+oakdb: 127.0.0.1:60323 connected
+
+thread '<unnamed>' (41533046) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread '<unnamed>' (41533050) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41533047) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41533052) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41533049) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41533051) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41532959) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41533054) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41533053) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41533057) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41533055) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41533056) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41532991) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60325 connected
+
+thread '<unnamed>' (41533060) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41533058) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41533059) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60327 connected
+oakdb: 127.0.0.1:60328 connected
+
+thread '<unnamed>' (41533061) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60329 connected
+oakdb: 127.0.0.1:60330 connected
+oakdb: 127.0.0.1:60332 connected
+oakdb: 127.0.0.1:60331 connected
+oakdb: 127.0.0.1:60333 connected
+
+thread '<unnamed>' (41533062) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60334 connected
+oakdb: 127.0.0.1:60336 connected
+oakdb: 127.0.0.1:60335 connected
+
+thread '<unnamed>' (41533064) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60337 connected
+oakdb: 127.0.0.1:60338 connected
+oakdb: 127.0.0.1:60339 connected
+oakdb: 127.0.0.1:60340 connected
+
+thread '<unnamed>' (41533063) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60341 connected
+oakdb: 127.0.0.1:60342 connected
+oakdb: 127.0.0.1:60344 connected
+oakdb: 127.0.0.1:60343 connected
+oakdb: 127.0.0.1:60345 connected
+
+thread '<unnamed>' (41533065) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60346 connected
+oakdb: 127.0.0.1:60347 connected
+
+thread '<unnamed>' (41533066) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60348 connected
+oakdb: 127.0.0.1:60349 connected
+
+thread '<unnamed>' (41533067) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60350 connected
+oakdb: 127.0.0.1:60351 connected
+oakdb: 127.0.0.1:60352 connected
+oakdb: 127.0.0.1:60353 connected
+oakdb: 127.0.0.1:60354 connected
+oakdb: 127.0.0.1:60355 connected
+
+thread '<unnamed>' (41533069) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+
+thread '<unnamed>' (41533068) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60356 connected
+oakdb: 127.0.0.1:60357 connected
+
+thread '<unnamed>' (41532987) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60358 connected
+oakdb: 127.0.0.1:60359 connected
+oakdb: 127.0.0.1:60360 connected
+
+thread '<unnamed>' (41533070) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60361 connected
+oakdb: 127.0.0.1:60362 connected
+oakdb: 127.0.0.1:60363 connected
+
+thread '<unnamed>' (41533071) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60364 connected
+oakdb: 127.0.0.1:60365 connected
+oakdb: 127.0.0.1:60367 connected
+oakdb: 127.0.0.1:60366 connected
+oakdb: 127.0.0.1:60369 connected
+oakdb: 127.0.0.1:60368 connected
+oakdb: 127.0.0.1:60370 connected
+oakdb: 127.0.0.1:60371 connected
+oakdb: 127.0.0.1:60372 connected
+oakdb: 127.0.0.1:60373 connected
+oakdb: 127.0.0.1:60374 connected
+
+thread '<unnamed>' (41532988) panicked at crates/oakdb-server/tests/blind28_async.rs:95:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Ready { version: 1 })
+oakdb: 127.0.0.1:60375 connected
+oakdb: 127.0.0.1:60376 connected
+oakdb: 127.0.0.1:60377 connected
+oakdb: 127.0.0.1:60378 connected
+oakdb: 127.0.0.1:60379 connected
+oakdb: 127.0.0.1:60380 connected
+oakdb: 127.0.0.1:60381 connected
+oakdb: 127.0.0.1:60382 connected
+oakdb: 127.0.0.1:60383 connected
+oakdb: 127.0.0.1:60384 connected
+oakdb: 127.0.0.1:60385 connected
+oakdb: 127.0.0.1:60386 connected
+oakdb: 127.0.0.1:60387 connected
+oakdb: 127.0.0.1:60388 connected
+oakdb: 127.0.0.1:60389 connected
+oakdb: 127.0.0.1:60390 connected
+oakdb: 127.0.0.1:60391 connected
+oakdb: 127.0.0.1:60392 connected
+oakdb: 127.0.0.1:60393 connected
+oakdb: 127.0.0.1:60394 connected
+oakdb: 127.0.0.1:60395 connected
+oakdb: 127.0.0.1:60397 connected
+oakdb: 127.0.0.1:60398 connected
+oakdb: 127.0.0.1:60400 connected
+oakdb: 127.0.0.1:60401 connected
+oakdb: 127.0.0.1:60399 connected
+oakdb: 127.0.0.1:60402 connected
+oakdb: 127.0.0.1:60403 connected
+oakdb: 127.0.0.1:60404 connected
+oakdb: 127.0.0.1:60406 connected
+oakdb: 127.0.0.1:60405 connected
+oakdb: 127.0.0.1:60408 connected
+oakdb: 127.0.0.1:60407 connected
+oakdb: 127.0.0.1:60409 connected
+oakdb: 127.0.0.1:60410 connected
+oakdb: 127.0.0.1:60411 connected
+oakdb: 127.0.0.1:60412 connected
+oakdb: 127.0.0.1:60413 connected
+oakdb: 127.0.0.1:60414 connected
+oakdb: 127.0.0.1:60415 connected
+oakdb: 127.0.0.1:60416 connected
+oakdb: 127.0.0.1:60417 connected
+oakdb: 127.0.0.1:60418 connected
+oakdb: 127.0.0.1:60419 connected
+oakdb: 127.0.0.1:60420 connected
+oakdb: 127.0.0.1:60421 connected
+oakdb: 127.0.0.1:60422 connected
+oakdb: 127.0.0.1:60423 connected
+oakdb: 127.0.0.1:60425 connected
+oakdb: 127.0.0.1:60424 connected
+oakdb: 127.0.0.1:60426 connected
+oakdb: 127.0.0.1:60427 connected
+oakdb: 127.0.0.1:60428 connected
+oakdb: 127.0.0.1:60430 connected
+oakdb: 127.0.0.1:60429 connected
+oakdb: 127.0.0.1:60431 connected
+oakdb: 127.0.0.1:60432 connected
+oakdb: 127.0.0.1:60433 connected
+oakdb: 127.0.0.1:60434 connected
+oakdb: 127.0.0.1:60435 connected
+oakdb: 127.0.0.1:60436 connected
+oakdb: 127.0.0.1:60437 connected
+oakdb: 127.0.0.1:60438 connected
+oakdb: 127.0.0.1:60439 connected
+oakdb: 127.0.0.1:60440 connected
+oakdb: 127.0.0.1:60441 connected
+oakdb: 127.0.0.1:60442 connected
+oakdb: 127.0.0.1:60396 connected
+oakdb: 127.0.0.1:60443 connected
+oakdb: 127.0.0.1:60444 connected
+oakdb: 127.0.0.1:60445 connected
+oakdb: 127.0.0.1:60446 connected
+oakdb: 127.0.0.1:60447 connected
+oakdb: 127.0.0.1:60448 connected
+oakdb: 127.0.0.1:60449 connected
+oakdb: 127.0.0.1:60450 connected
+oakdb: 127.0.0.1:60451 connected
+oakdb: 127.0.0.1:60452 connected
+oakdb: 127.0.0.1:60453 connected
+oakdb: 127.0.0.1:60483 connected
+oakdb: 127.0.0.1:60485 connected
+oakdb: 127.0.0.1:60486 connected
+oakdb: 127.0.0.1:60487 connected
+oakdb: 127.0.0.1:60488 connected
+oakdb: 127.0.0.1:60489 connected
+oakdb: 127.0.0.1:60490 connected
+oakdb: 127.0.0.1:60491 connected
+oakdb: 127.0.0.1:60492 connected
+oakdb: 127.0.0.1:60493 connected
+oakdb: 127.0.0.1:60494 connected
+oakdb: 127.0.0.1:60495 connected
+oakdb: 127.0.0.1:60496 connected
+oakdb: 127.0.0.1:60497 connected
+oakdb: 127.0.0.1:60498 connected
+oakdb: 127.0.0.1:60499 connected
+oakdb: 127.0.0.1:60500 connected
+oakdb: 127.0.0.1:60501 connected
+oakdb: 127.0.0.1:60502 connected
+oakdb: 127.0.0.1:60503 connected
+oakdb: 127.0.0.1:60504 connected
+oakdb: 127.0.0.1:60505 connected
+oakdb: 127.0.0.1:60506 connected
+oakdb: 127.0.0.1:60507 connected
+oakdb: 127.0.0.1:60508 connected
+oakdb: 127.0.0.1:60509 connected
+oakdb: 127.0.0.1:60510 connected
+oakdb: 127.0.0.1:60511 connected
+oakdb: 127.0.0.1:60512 connected
+oakdb: 127.0.0.1:60513 connected
+oakdb: 127.0.0.1:60514 connected
+oakdb: 127.0.0.1:60515 connected
+oakdb: 127.0.0.1:60516 connected
+oakdb: 127.0.0.1:60517 connected
+oakdb: 127.0.0.1:60518 connected
+oakdb: 127.0.0.1:60519 connected
+oakdb: 127.0.0.1:60520 connected
+oakdb: 127.0.0.1:60521 connected
+oakdb: 127.0.0.1:60522 connected
+oakdb: 127.0.0.1:60523 connected
+oakdb: 127.0.0.1:60524 connected
+oakdb: 127.0.0.1:60525 connected
+oakdb: 127.0.0.1:60526 connected
+oakdb: 127.0.0.1:60527 connected
+oakdb: 127.0.0.1:60528 connected
+oakdb: 127.0.0.1:60529 connected
+oakdb: 127.0.0.1:60530 connected
+oakdb: 127.0.0.1:60531 connected
+oakdb: 127.0.0.1:60532 connected
+oakdb: 127.0.0.1:60533 connected
+oakdb: 127.0.0.1:60534 connected
+oakdb: 127.0.0.1:60535 connected
+oakdb: 127.0.0.1:60235 disconnected
+oakdb: 127.0.0.1:60243 disconnected
+oakdb: 127.0.0.1:60238 disconnected
+oakdb: 127.0.0.1:60256 disconnected
+oakdb: 127.0.0.1:60244 disconnected
+oakdb: 127.0.0.1:60247 disconnected
+oakdb: 127.0.0.1:60242 disconnected
+oakdb: 127.0.0.1:60251 disconnected
+oakdb: 127.0.0.1:60252 disconnected
+oakdb: 127.0.0.1:60245 disconnected
+oakdb: 127.0.0.1:60239 disconnected
+oakdb: 127.0.0.1:60250 disconnected
+oakdb: 127.0.0.1:60254 disconnected
+oakdb: 127.0.0.1:60240 disconnected
+oakdb: 127.0.0.1:60253 disconnected
+oakdb: 127.0.0.1:60246 disconnected
+oakdb: 127.0.0.1:60257 disconnected
+oakdb: 127.0.0.1:60258 disconnected
+oakdb: 127.0.0.1:60248 disconnected
+oakdb: 127.0.0.1:60255 disconnected
+oakdb: 127.0.0.1:60249 disconnected
+oakdb: 127.0.0.1:60261 disconnected
+oakdb: 127.0.0.1:60266 disconnected
+oakdb: 127.0.0.1:60264 disconnected
+oakdb: 127.0.0.1:60263 disconnected
+oakdb: 127.0.0.1:60260 disconnected
+oakdb: 127.0.0.1:60262 disconnected
+oakdb: 127.0.0.1:60268 disconnected
+oakdb: 127.0.0.1:60269 disconnected
+oakdb: 127.0.0.1:60265 disconnected
+oakdb: 127.0.0.1:60280 disconnected
+oakdb: 127.0.0.1:60259 disconnected
+oakdb: 127.0.0.1:60267 disconnected
+oakdb: 127.0.0.1:60272 disconnected
+oakdb: 127.0.0.1:60274 disconnected
+oakdb: 127.0.0.1:60271 disconnected
+oakdb: 127.0.0.1:60270 disconnected
+oakdb: 127.0.0.1:60277 disconnected
+oakdb: 127.0.0.1:60273 disconnected
+oakdb: 127.0.0.1:60279 disconnected
+oakdb: 127.0.0.1:60276 disconnected
+oakdb: 127.0.0.1:60304 disconnected
+oakdb: 127.0.0.1:60275 disconnected
+oakdb: 127.0.0.1:60278 disconnected
+oakdb: 127.0.0.1:60294 disconnected
+oakdb: 127.0.0.1:60283 disconnected
+oakdb: 127.0.0.1:60293 disconnected
+oakdb: 127.0.0.1:60322 disconnected
+oakdb: 127.0.0.1:60286 disconnected
+oakdb: 127.0.0.1:60320 disconnected
+oakdb: 127.0.0.1:60296 disconnected
+oakdb: 127.0.0.1:60285 disconnected
+oakdb: 127.0.0.1:60308 disconnected
+oakdb: 127.0.0.1:60323 disconnected
+oakdb: 127.0.0.1:60305 disconnected
+oakdb: 127.0.0.1:60303 disconnected
+oakdb: 127.0.0.1:60290 disconnected
+oakdb: 127.0.0.1:60301 disconnected
+oakdb: 127.0.0.1:60313 disconnected
+oakdb: 127.0.0.1:60535 disconnected
+oakdb: 127.0.0.1:60297 disconnected
+oakdb: 127.0.0.1:60291 disconnected
+oakdb: 127.0.0.1:60237 disconnected
+oakdb: 127.0.0.1:60236 disconnected
+oakdb: 127.0.0.1:60306 disconnected
+oakdb: 127.0.0.1:60287 disconnected
+oakdb: 127.0.0.1:60282 disconnected
+oakdb: 127.0.0.1:60318 disconnected
+oakdb: 127.0.0.1:60241 disconnected
+oakdb: 127.0.0.1:60281 disconnected
+oakdb: 127.0.0.1:60284 disconnected
+oakdb: 127.0.0.1:60295 disconnected
+oakdb: 127.0.0.1:60298 disconnected
+oakdb: 127.0.0.1:60292 disconnected
+oakdb: 127.0.0.1:60289 disconnected
+oakdb: 127.0.0.1:60288 disconnected
+oakdb: 127.0.0.1:60300 disconnected
+oakdb: 127.0.0.1:60311 disconnected
+oakdb: 127.0.0.1:60310 disconnected
+oakdb: 127.0.0.1:60321 disconnected
+oakdb: 127.0.0.1:60324 disconnected
+oakdb: 127.0.0.1:60312 disconnected
+oakdb: 127.0.0.1:60314 disconnected
+oakdb: 127.0.0.1:60316 disconnected
+oakdb: 127.0.0.1:60315 disconnected
+oakdb: 127.0.0.1:60309 disconnected
+oakdb: 127.0.0.1:60319 disconnected
+oakdb: 127.0.0.1:60302 disconnected
+oakdb: 127.0.0.1:60299 disconnected
+oakdb: 127.0.0.1:60317 disconnected
+oakdb: 127.0.0.1:60336 disconnected
+oakdb: 127.0.0.1:60329 disconnected
+oakdb: 127.0.0.1:60332 disconnected
+oakdb: 127.0.0.1:60331 disconnected
+oakdb: 127.0.0.1:60337 disconnected
+oakdb: 127.0.0.1:60349 disconnected
+oakdb: 127.0.0.1:60307 disconnected
+oakdb: 127.0.0.1:60359 disconnected
+oakdb: 127.0.0.1:60325 disconnected
+oakdb: 127.0.0.1:60327 disconnected
+oakdb: 127.0.0.1:60328 disconnected
+oakdb: 127.0.0.1:60330 disconnected
+oakdb: 127.0.0.1:60333 disconnected
+oakdb: 127.0.0.1:60334 disconnected
+oakdb: 127.0.0.1:60403 disconnected
+oakdb: 127.0.0.1:60335 disconnected
+oakdb: 127.0.0.1:60347 disconnected
+oakdb: 127.0.0.1:60354 disconnected
+oakdb: 127.0.0.1:60338 disconnected
+oakdb: 127.0.0.1:60346 disconnected
+oakdb: 127.0.0.1:60348 disconnected
+oakdb: 127.0.0.1:60368 disconnected
+oakdb: 127.0.0.1:60345 disconnected
+oakdb: 127.0.0.1:60326 disconnected
+oakdb: 127.0.0.1:60351 disconnected
+oakdb: 127.0.0.1:60356 disconnected
+oakdb: 127.0.0.1:60350 disconnected
+oakdb: 127.0.0.1:60353 disconnected
+oakdb: 127.0.0.1:60357 disconnected
+oakdb: 127.0.0.1:60430 disconnected
+oakdb: 127.0.0.1:60361 disconnected
+oakdb: 127.0.0.1:60358 disconnected
+oakdb: 127.0.0.1:60372 disconnected
+oakdb: 127.0.0.1:60365 disconnected
+oakdb: 127.0.0.1:60362 disconnected
+oakdb: 127.0.0.1:60360 disconnected
+oakdb: 127.0.0.1:60364 disconnected
+oakdb: 127.0.0.1:60352 disconnected
+oakdb: 127.0.0.1:60363 disconnected
+oakdb: 127.0.0.1:60407 disconnected
+oakdb: 127.0.0.1:60366 disconnected
+oakdb: 127.0.0.1:60411 disconnected
+oakdb: 127.0.0.1:60487 disconnected
+oakdb: 127.0.0.1:60369 disconnected
+oakdb: 127.0.0.1:60370 disconnected
+oakdb: 127.0.0.1:60415 disconnected
+oakdb: 127.0.0.1:60367 disconnected
+oakdb: 127.0.0.1:60355 disconnected
+oakdb: 127.0.0.1:60497 disconnected
+oakdb: 127.0.0.1:60371 disconnected
+oakdb: 127.0.0.1:60375 disconnected
+oakdb: 127.0.0.1:60374 disconnected
+oakdb: 127.0.0.1:60373 disconnected
+oakdb: 127.0.0.1:60378 disconnected
+oakdb: 127.0.0.1:60376 disconnected
+oakdb: 127.0.0.1:60377 disconnected
+oakdb: 127.0.0.1:60380 disconnected
+oakdb: 127.0.0.1:60390 disconnected
+oakdb: 127.0.0.1:60387 disconnected
+oakdb: 127.0.0.1:60397 disconnected
+oakdb: 127.0.0.1:60379 disconnected
+oakdb: 127.0.0.1:60381 disconnected
+oakdb: 127.0.0.1:60393 disconnected
+oakdb: 127.0.0.1:60400 disconnected
+oakdb: 127.0.0.1:60383 disconnected
+oakdb: 127.0.0.1:60385 disconnected
+oakdb: 127.0.0.1:60391 disconnected
+oakdb: 127.0.0.1:60384 disconnected
+oakdb: 127.0.0.1:60388 disconnected
+oakdb: 127.0.0.1:60386 disconnected
+oakdb: 127.0.0.1:60389 disconnected
+oakdb: 127.0.0.1:60394 disconnected
+oakdb: 127.0.0.1:60395 disconnected
+oakdb: 127.0.0.1:60392 disconnected
+oakdb: 127.0.0.1:60382 disconnected
+oakdb: 127.0.0.1:60401 disconnected
+oakdb: 127.0.0.1:60409 disconnected
+oakdb: 127.0.0.1:60405 disconnected
+oakdb: 127.0.0.1:60483 disconnected
+oakdb: 127.0.0.1:60398 disconnected
+oakdb: 127.0.0.1:60412 disconnected
+oakdb: 127.0.0.1:60406 disconnected
+oakdb: 127.0.0.1:60451 disconnected
+oakdb: 127.0.0.1:60449 disconnected
+oakdb: 127.0.0.1:60417 disconnected
+oakdb: 127.0.0.1:60410 disconnected
+oakdb: 127.0.0.1:60402 disconnected
+oakdb: 127.0.0.1:60450 disconnected
+oakdb: 127.0.0.1:60420 disconnected
+oakdb: 127.0.0.1:60421 disconnected
+oakdb: 127.0.0.1:60485 disconnected
+oakdb: 127.0.0.1:60408 disconnected
+oakdb: 127.0.0.1:60419 disconnected
+oakdb: 127.0.0.1:60448 disconnected
+oakdb: 127.0.0.1:60413 disconnected
+oakdb: 127.0.0.1:60486 disconnected
+oakdb: 127.0.0.1:60428 disconnected
+oakdb: 127.0.0.1:60495 disconnected
+oakdb: 127.0.0.1:60452 disconnected
+oakdb: 127.0.0.1:60418 disconnected
+oakdb: 127.0.0.1:60429 disconnected
+oakdb: 127.0.0.1:60498 disconnected
+oakdb: 127.0.0.1:60490 disconnected
+oakdb: 127.0.0.1:60422 disconnected
+oakdb: 127.0.0.1:60488 disconnected
+oakdb: 127.0.0.1:60491 disconnected
+oakdb: 127.0.0.1:60425 disconnected
+oakdb: 127.0.0.1:60426 disconnected
+oakdb: 127.0.0.1:60492 disconnected
+oakdb: 127.0.0.1:60423 disconnected
+oakdb: 127.0.0.1:60494 disconnected
+oakdb: 127.0.0.1:60433 disconnected
+oakdb: 127.0.0.1:60496 disconnected
+oakdb: 127.0.0.1:60432 disconnected
+oakdb: 127.0.0.1:60441 disconnected
+oakdb: 127.0.0.1:60499 disconnected
+oakdb: 127.0.0.1:60435 disconnected
+oakdb: 127.0.0.1:60507 disconnected
+oakdb: 127.0.0.1:60414 disconnected
+oakdb: 127.0.0.1:60512 disconnected
+oakdb: 127.0.0.1:60524 disconnected
+oakdb: 127.0.0.1:60528 disconnected
+oakdb: 127.0.0.1:60339 disconnected
+oakdb: 127.0.0.1:60501 disconnected
+oakdb: 127.0.0.1:60341 disconnected
+oakdb: 127.0.0.1:60500 disconnected
+oakdb: 127.0.0.1:60442 disconnected
+oakdb: 127.0.0.1:60396 disconnected
+oakdb: 127.0.0.1:60431 disconnected
+oakdb: 127.0.0.1:60438 disconnected
+oakdb: 127.0.0.1:60502 disconnected
+oakdb: 127.0.0.1:60443 disconnected
+oakdb: 127.0.0.1:60434 disconnected
+oakdb: 127.0.0.1:60445 disconnected
+oakdb: 127.0.0.1:60404 disconnected
+oakdb: 127.0.0.1:60503 disconnected
+oakdb: 127.0.0.1:60506 disconnected
+oakdb: 127.0.0.1:60508 disconnected
+oakdb: 127.0.0.1:60399 disconnected
+oakdb: 127.0.0.1:60504 disconnected
+oakdb: 127.0.0.1:60440 disconnected
+oakdb: 127.0.0.1:60505 disconnected
+oakdb: 127.0.0.1:60447 disconnected
+oakdb: 127.0.0.1:60439 disconnected
+oakdb: 127.0.0.1:60509 disconnected
+oakdb: 127.0.0.1:60446 disconnected
+oakdb: 127.0.0.1:60427 disconnected
+oakdb: 127.0.0.1:60453 disconnected
+oakdb: 127.0.0.1:60521 disconnected
+oakdb: 127.0.0.1:60444 disconnected
+oakdb: 127.0.0.1:60523 disconnected
+oakdb: 127.0.0.1:60510 disconnected
+oakdb: 127.0.0.1:60518 disconnected
+oakdb: 127.0.0.1:60513 disconnected
+oakdb: 127.0.0.1:60416 disconnected
+oakdb: 127.0.0.1:60530 disconnected
+oakdb: 127.0.0.1:60493 disconnected
+oakdb: 127.0.0.1:60514 disconnected
+oakdb: 127.0.0.1:60424 disconnected
+oakdb: 127.0.0.1:60511 disconnected
+oakdb: 127.0.0.1:60343 disconnected
+oakdb: 127.0.0.1:60516 disconnected
+oakdb: 127.0.0.1:60520 disconnected
+oakdb: 127.0.0.1:60515 disconnected
+oakdb: 127.0.0.1:60519 disconnected
+oakdb: 127.0.0.1:60525 disconnected
+oakdb: 127.0.0.1:60517 disconnected
+oakdb: 127.0.0.1:60522 disconnected
+oakdb: 127.0.0.1:60489 disconnected
+oakdb: 127.0.0.1:60526 disconnected
+oakdb: 127.0.0.1:60529 disconnected
+oakdb: 127.0.0.1:60527 disconnected
+oakdb: 127.0.0.1:60533 disconnected
+oakdb: 127.0.0.1:60531 disconnected
+oakdb: 127.0.0.1:60534 disconnected
+oakdb: 127.0.0.1:60532 disconnected
+oakdb: 127.0.0.1:60344 disconnected
+oakdb: 127.0.0.1:60436 disconnected
+oakdb: 127.0.0.1:60437 disconnected
+oakdb: 127.0.0.1:60342 disconnected
+oakdb: 127.0.0.1:60340 disconnected
+
+thread 'io_thread::three_hundred_clients_at_once' (41532677) panicked at crates/oakdb-server/tests/blind28_async.rs:670:5:
+29 of 300 failed: ["client 214: assertion `left == right` failed\n  left: None\n right: Some(Ready { version: 1 })", "client 233: assertion `left == right` failed\n  left: None\n right: Some(Ready { version: 1 })", "client 234: assertion `left == right` failed\n  left: None\n right: Some(Ready { version: 1 })"]
+oakdb: 127.0.0.1:60234 disconnected
+oakdb: shutting down: 0 connections, 0 in a transaction; waiting up to 10s for transactions
+oakdb: checkpointed and closed
+
+
+failures:
+    io_thread::three_hundred_clients_at_once
+
+test result: FAILED. 62 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 2.44s
+
