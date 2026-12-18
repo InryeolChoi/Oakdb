@@ -81,11 +81,18 @@ pub const COMMIT_THREAD: &str = "oakdb-commit";
 /// The most commits the commit thread takes into one batch, which shares
 /// one WAL write and one sync (issue #28, design 0021). Commits waiting
 /// beyond it go in the next batch, in the order they came.
-pub const MAX_BATCH: usize = 128;
+///
+/// 512 since benchmark 0019 (issue #122): with 1024 threads committing on
+/// the Mac it gave 2.26 times the commits per second of the first value,
+/// 128, and half the p99. It also bounds what one batch adds to the WAL,
+/// and what opening holds in memory to replay it, to 512 commits' pages:
+/// about 1.9 MiB measured with one small key per commit (ADR 0007).
+pub const MAX_BATCH: usize = 512;
 
 /// How many buckets [`Stats::batch_sizes`] has: batches of 1, 2-3, 4-7,
-/// ..., 64-127, and [`MAX_BATCH`] (128) or more (issue #30, design 0026
-/// Q1).
+/// ..., 64-127, and 128 or more (issue #30, design 0026 Q1). The last one
+/// was full batches when [`MAX_BATCH`] was 128; it now holds batches of
+/// 128 to [`MAX_BATCH`].
 pub const BATCH_SIZE_BUCKETS: usize = 8;
 
 /// What the commit thread did since the database was opened, from

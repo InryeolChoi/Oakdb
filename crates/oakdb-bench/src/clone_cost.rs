@@ -157,6 +157,9 @@ pub fn round(
         window,
         preload: 0,
         seed,
+        // The engine's own cap (MAX_BATCH): benchmark 0020 was measured
+        // when it was 128; it is 512 since #136.
+        max_batch: None,
     };
     let value = vec![b'v'; Workload::Distinct.value_len()];
     let transaction = |_t: usize, rng: &mut Rng| {

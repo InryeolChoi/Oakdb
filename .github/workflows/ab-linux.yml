@@ -10,6 +10,9 @@ name: A/B on Linux
 # investigation, W1 with 16, 512 and 2 000 clients, 6 rounds of 5 + 30 s,
 # with the new columns. Run by hand: gh workflow run ab-linux.yml -f what=tail
 #
+# `maxbatch` (issue #122, benchmark 0019): the A/B of the group commit's
+# batch cap, bench_max_batch.py, 8 rounds. Run by hand:
+# gh workflow run ab-linux.yml --ref <branch> -f what=maxbatch
 # `clonecost` (issue #120, benchmark 0020): the tree copy a batch against
 # its sync on databases of 10 MiB, 100 MiB and 1 GiB, bench_clone_cost.py.
 # Run by hand: gh workflow run ab-linux.yml --ref <branch> -f what=clonecost
@@ -17,12 +20,13 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: 'full (W1-W4, the default), tail (design 0037 E1) or clonecost (benchmark 0020)'
+        description: 'full (W1-W4, the default), tail (design 0037 E1), maxbatch (benchmark 0019) or clonecost (benchmark 0020)'
         default: full
         type: choice
         options:
           - full
           - tail
+          - maxbatch
           - clonecost
   push:
     branches:
@@ -53,6 +57,14 @@ jobs:
           ulimit -n 65536
           python3 docs/experiments/scripts/bench_async.py run tail-linux.csv 6 --force
           python3 docs/experiments/scripts/bench_async.py report tail-linux.csv | tee -a "$GITHUB_STEP_SUMMARY"
+      # Benchmark 0019. The gate is off, as for E1.
+      - name: Max batch
+        if: inputs.what == 'maxbatch'
+        env:
+          MB_GATE: '0'
+        run: |
+          python3 docs/experiments/scripts/bench_max_batch.py run maxbatch-linux.csv 8
+          python3 docs/experiments/scripts/bench_max_batch.py report maxbatch-linux.csv | tee -a "$GITHUB_STEP_SUMMARY"
       # Benchmark 0020. The gate is off, as for E1.
       - name: Clone cost
         if: inputs.what == 'clonecost'
@@ -65,7 +77,7 @@ jobs:
           python3 docs/experiments/scripts/bench_clone_cost.py report clonecost-linux.log | tee -a "$GITHUB_STEP_SUMMARY"
       # W1-W3 with the 0014 table (10 000 rows), 5 rounds of 2 + 10 s.
       - name: W1-W3
-        if: inputs.what != 'tail' && inputs.what != 'clonecost'
+        if: inputs.what != 'tail' && inputs.what != 'maxbatch' && inputs.what != 'clonecost'
         env:
           AB_CLIENTS: 1,16,64,512,2000
           AB_LOADS: w1,w2,w3
@@ -76,7 +88,7 @@ jobs:
           python3 docs/experiments/scripts/bench_async.py run ab-linux.csv 5 --force
       # W4 against its baseline, with the 100 000-row table (design 0033 Q1).
       - name: W4
-        if: inputs.what != 'tail' && inputs.what != 'clonecost'
+        if: inputs.what != 'tail' && inputs.what != 'maxbatch' && inputs.what != 'clonecost'
         env:
           AB_CLIENTS: 64,512
           AB_LOADS: w1,w4b1,w4b8
@@ -87,7 +99,7 @@ jobs:
           ulimit -n 65536
           python3 docs/experiments/scripts/bench_async.py run w4-linux.csv 5 --force
       - name: Report
-        if: always() && inputs.what != 'tail' && inputs.what != 'clonecost'
+        if: always() && inputs.what != 'tail' && inputs.what != 'maxbatch' && inputs.what != 'clonecost'
         run: |
           {
             echo "## W1-W3"
@@ -103,4 +115,5 @@ jobs:
             ab-linux.csv*
             w4-linux.csv*
             tail-linux.csv*
+            maxbatch-linux.csv*
             clonecost-linux.log
