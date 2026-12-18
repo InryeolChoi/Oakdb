@@ -8,6 +8,8 @@
 # COND=alone  runs only that test, one at a time.
 # COND=load   runs the whole blind28_async binary (but its cli_ tests, see
 #             below) at the same moment, with libtest's default threads.
+# Column load_300_fail (COND=load only) counts the load binary's failed
+# 300-client tests, thread and async variants together.
 # Runs are GAP seconds apart (default 1) so that the client ports left in
 # TIME_WAIT (30 s on macOS) never run out: 301 connections a run.
 set -u
@@ -41,7 +43,10 @@ for io in io_thread io_async; do
     lf=0
     if [ "$COND" = load ]; then
       wait "$load"
-      # The load binary's own two 300-client tests count too.
+      # The load binary's own two 300-client tests count too, both in one
+      # number: load_300_fail is how many of io_thread's and io_async's
+      # three_hundred_clients_at_once failed in that load run (0-2). It
+      # does not say which; the result lines in "$log.load" do.
       lf=$(grep -c 'three_hundred_clients_at_once \.\.\. FAILED' "$log.load")
     fi
     failed=$(grep -o '[0-9]* of 300 failed' "$log" | head -1 | cut -d' ' -f1)
