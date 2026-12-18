@@ -52,3 +52,50 @@ fn with_batches_of_one_power_cuts_keep_every_acknowledged_commit() {
 fn a_batch_cannot_hold_no_commit() {
     let _ = Db::open_with_max_batch(SimFs::new(), "/oak", 0);
 }
+
+// The cost of copying the tree once a batch (issue #120, ADR 0011
+// condition 2): the commit thread times each copy it makes, and a
+// benchmark can time one of the tree as it is now.
+
+#[test]
+fn the_commit_thread_counts_one_tree_copy_a_batch_that_writes() {
+    let fs = SimFs::new();
+    let db = batches::open(&fs);
+    let before = db.tree_copies();
+    batches::put(&db, b"a", b"1");
+    batches::put(&db, b"b", b"2");
+    let after = db.tree_copies();
+    assert_eq!(after.clones - before.clones, 2, "{after:?}");
+    assert!(after.clone_nanos >= before.clone_nanos, "{after:?}");
+}
+
+#[test]
+fn a_commit_that_writes_nothing_copies_no_tree() {
+    let fs = SimFs::new();
+    let db = batches::open(&fs);
+    batches::put(&db, b"a", b"1");
+    let before = db.tree_copies();
+    let txn = db.begin();
+    assert_eq!(txn.get(b"a").unwrap().as_deref(), Some(&b"1"[..]));
+    txn.commit().unwrap();
+    assert_eq!(db.tree_copies().clones, before.clones);
+}
+
+#[test]
+fn timing_a_tree_copy_changes_nothing() {
+    let fs = SimFs::new();
+    let db = batches::open(&fs);
+    for i in 0..500u32 {
+        batches::put(&db, &i.to_be_bytes(), &[b'v'; 100]);
+    }
+    let pages = db.page_count();
+    let before = batches::all(&db);
+    let copies = db.tree_copies();
+    let timed = db.time_tree_copy();
+    // Every page but the two meta pages is in the tree's vector.
+    assert_eq!(timed.pages, pages - 2);
+    assert_eq!(batches::all(&db), before);
+    assert_eq!(db.page_count(), pages);
+    // The commit thread's count is of its own copies only.
+    assert_eq!(db.tree_copies(), copies);
+}

@@ -185,6 +185,38 @@ struct Counters {
     batch_sizes: [AtomicU64; BATCH_SIZE_BUCKETS],
     wal_write_nanos: AtomicU64,
     in_doubt: AtomicU64,
+    /// Trees the commit thread copied, one a batch that writes, and the
+    /// time it took (issue #120). Benchmarks only.
+    #[cfg(feature = "bench-knobs")]
+    tree_clones: AtomicU64,
+    #[cfg(feature = "bench-knobs")]
+    tree_clone_nanos: AtomicU64,
+}
+
+/// The copies of the tree the commit thread made since the database was
+/// opened, from [`Db::tree_copies`]: the cost ADR 0011 condition 2 weighs
+/// against the sync (issue #120). Benchmarks only.
+#[cfg(feature = "bench-knobs")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TreeCopies {
+    /// Trees copied: one for each batch with a commit that passed.
+    pub clones: u64,
+    /// Nanoseconds the copies took, on the commit thread.
+    pub clone_nanos: u64,
+}
+
+/// One copy of the tree as it is now, timed by [`Db::time_tree_copy`].
+#[cfg(feature = "bench-knobs")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimedTreeCopy {
+    /// Pages in the tree's vector: every page of the file but the two
+    /// meta pages.
+    pub pages: u64,
+    /// How long the copy took.
+    pub clone: std::time::Duration,
+    /// How long letting the copy go took, the original still holding
+    /// every page.
+    pub drop: std::time::Duration,
 }
 
 impl Counters {
@@ -446,6 +478,36 @@ impl<F: Fs> Db<F> {
         stats.open_transactions = committed.recent.open_transactions() as u64;
         stats.kept_commits = committed.recent.kept_commits() as u64;
         stats
+    }
+
+    /// The copies of the tree the commit thread made, and how long they
+    /// took (issue #120).
+    #[cfg(feature = "bench-knobs")]
+    pub fn tree_copies(&self) -> TreeCopies {
+        let counters = &self.shared.counters;
+        TreeCopies {
+            clones: counters.tree_clones.load(Ordering::Relaxed),
+            clone_nanos: counters.tree_clone_nanos.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Copies the committed tree as a batch does, lets the copy go, and
+    /// says how long each took (issue #120). Changes nothing: the copy
+    /// shares every page and is never written.
+    #[cfg(feature = "bench-knobs")]
+    pub fn time_tree_copy(&self) -> TimedTreeCopy {
+        let tree = Arc::clone(&self.shared.committed().tree);
+        let started = Instant::now();
+        let copy = Tree::clone(&tree);
+        let clone = started.elapsed();
+        let pages = copy.meta().page_count - crate::tree::FIRST_PAGE;
+        let started = Instant::now();
+        drop(copy);
+        TimedTreeCopy {
+            pages,
+            clone,
+            drop: started.elapsed(),
+        }
     }
 
     /// Moves the pages the WAL holds to the data file and empties the WAL,
@@ -779,7 +841,7 @@ impl<File: FsFile> Committer<File> {
                 Verdict::Lost(Error::Conflict { key })
             } else {
                 apply(
-                    next.get_or_insert_with(|| Tree::clone(&self.tree)),
+                    next.get_or_insert_with(|| self.clone_tree()),
                     &waiting.writes,
                 );
                 written.extend(keys());
@@ -788,6 +850,26 @@ impl<File: FsFile> Committer<File> {
             verdicts.push(verdict);
         }
         (verdicts, next)
+    }
+
+    /// A copy of the latest tree for a batch to change: its vector of pages
+    /// is copied whole, the pages are shared (ADR 0011). With
+    /// `bench-knobs`, timed.
+    fn clone_tree(&self) -> Tree {
+        #[cfg(feature = "bench-knobs")]
+        {
+            let started = Instant::now();
+            let tree = Tree::clone(&self.tree);
+            let counters = &self.shared.counters;
+            bump(
+                &counters.tree_clone_nanos,
+                u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            );
+            bump(&counters.tree_clones, 1);
+            tree
+        }
+        #[cfg(not(feature = "bench-knobs"))]
+        Tree::clone(&self.tree)
     }
 
     /// Writes the pages `next` changed and its meta fields to the WAL, and
