@@ -40,5 +40,5 @@
 | 무엇 | 어디 |
 |---|---|
 | 측정 열·쪽 옵션·조용함 검사(`AB_MAX_LOAD`·`AB_MAX_TIME_WAIT`를 줄 때만 켜짐) | `bench_async.py`, `net_load`, `net_server` |
-| 숨은 손잡이 `OAKDB_TOKIO_EVENT_INTERVAL`·`_GLOBAL_QUEUE_INTERVAL`·`_QOS`·`_TRACE` | `async_server.rs`. 후속 PR 28-9-1에서 지운다(사용자 결정 12-18) |
+| 숨은 손잡이 `OAKDB_TOKIO_EVENT_INTERVAL`·`_GLOBAL_QUEUE_INTERVAL`·`_QOS`·`_TRACE` | `async_server.rs`. 후속 PR 28-9-1(#130)에서 지웠다(사용자 결정 12-18). 측정 열과 `bench_async.py`의 `env=` 옵션은 남김 |
 | Linux E1만 돌리는 러너 입력 | `.github/workflows/ab-linux.yml` (`what=tail`) |
