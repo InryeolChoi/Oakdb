@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use oakdb::BATCH_SIZE_BUCKETS;
+use oakdb::{BATCH_SIZE_BUCKETS, MAX_BATCH};
 use oakdb_bench::{run, Config, System, Workload};
 
 fn config(system: System, workload: Workload, threads: usize) -> Config {
@@ -16,6 +16,7 @@ fn config(system: System, workload: Workload, threads: usize) -> Config {
         window: Duration::from_millis(150),
         preload: 200,
         seed: 7,
+        max_batch: None,
     }
 }
 
@@ -157,4 +158,56 @@ fn names_parse_back() {
         assert_eq!(workload.name().parse::<Workload>(), Ok(workload));
     }
     assert!("sqlite".parse::<System>().is_err());
+}
+
+/// Issue #122: the A/B of the batch cap opens Oakdb with caps of its own.
+#[test]
+fn oak_takes_the_batch_cap_it_is_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(System::Oak, Workload::Distinct, 16);
+    c.max_batch = Some(2);
+    let out = run(dir.path(), &c);
+    let engine = out.engine.expect("Oakdb counts its batches");
+    assert!(engine.largest_batch <= 2, "{out:?}");
+    assert!(out.line().contains(" max_batch=2"), "{}", out.line());
+}
+
+#[test]
+fn oak_without_a_cap_of_its_own_has_the_engines() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(dir.path(), &config(System::Oak, Workload::Distinct, 2));
+    assert!(
+        out.line().contains(&format!(" max_batch={MAX_BATCH}")),
+        "{}",
+        out.line()
+    );
+}
+
+/// Issue #122: a bigger cap lets the WAL grow further past
+/// `CHECKPOINT_AFTER`, so Oakdb's rounds say how far it grew.
+#[test]
+fn oak_reports_how_the_wal_grew() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(dir.path(), &config(System::Oak, Workload::Distinct, 4));
+    let wal = out.wal.expect("Oakdb's rounds watch the WAL");
+    assert!(wal.peak_bytes > 0, "{out:?}");
+    assert!(wal.appended_bytes > 0, "{out:?}");
+    assert!(wal.batches > 0, "{out:?}");
+    let line = out.line();
+    for field in [
+        " wal_peak=",
+        " wal_appended=",
+        " wal_shrinks=",
+        " wal_batches=",
+    ] {
+        assert!(line.contains(field), "{field} in {line}");
+    }
+}
+
+#[test]
+fn sqlite_has_no_oakdb_wal_to_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(dir.path(), &config(System::SqliteS1, Workload::Distinct, 2));
+    assert!(out.wal.is_none(), "{out:?}");
+    assert!(!out.line().contains("wal_peak="), "{}", out.line());
 }
