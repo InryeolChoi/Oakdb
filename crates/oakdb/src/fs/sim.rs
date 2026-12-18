@@ -20,7 +20,9 @@
 //! does, reads still see them but the disk never gets them (issue #59).
 //! [`SimFs::set_torn_sector`] says what a sector a torn write did not land
 //! holds: the old bytes, or garbage where it was overwriting bytes the disk
-//! held (design 0014).
+//! held (design 0014). [`SimFs::set_grown_bytes`] says what the part of a
+//! file that grew by its length alone holds: zeros, or old blocks some
+//! file held before, as ext4 in writeback mode can leave (design 0039).
 //!
 //! [`SimFs::hold_syncs`] makes syncs wait at a gate until the test lets them
 //! go, so a test can see what other threads do while a commit is syncing
@@ -37,6 +39,10 @@ use super::{Fs, FsFile};
 
 /// The unit a torn write lands in: a disk writes whole sectors or nothing.
 pub const SECTOR: u64 = 512;
+
+/// The unit a file system gives a file room in, and so the unit an old
+/// block comes back in (design 0039).
+pub const BLOCK: u64 = 4096;
 
 /// A file system that lives in memory and can lose power.
 ///
@@ -197,6 +203,170 @@ struct Disk {
     renames: Vec<Rename>,
     /// Gives each file its own number, so handles follow it when renamed.
     next_inode: u64,
+    /// What the part of a file that grew by its length alone holds.
+    grown_bytes: GrownBytes,
+    /// Every block written while [`GrownBytes::Stale`] is on: what an old
+    /// block can bring back.
+    blocks: Blocks,
+}
+
+/// What the part of a file past its end on the disk holds when a write
+/// there lands its length alone (design 0039). Draws nothing unless
+/// [`GrownBytes::Stale`], so a seed gives the disk it gave before.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GrownBytes {
+    /// Zeros, as [`Landing::LengthOnly`] says.
+    #[default]
+    Zeros,
+    /// Old blocks: the file system gave the file blocks some file used
+    /// before, and the new length reached the disk before the bytes did.
+    /// Such a write lands as [`Landing::Stale`].
+    Stale(Stale),
+}
+
+/// Where old blocks come from, and in what unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stale {
+    pub grain: Grain,
+    pub from: StaleFrom,
+}
+
+/// The unit old bytes come back in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grain {
+    /// Realistic: whole [`BLOCK`]s, and only after the block that holds
+    /// the end of the file on the disk, whose bytes past the end read as
+    /// zeros (the kernel zeroes a page past the end of a file).
+    Block,
+    /// Harsh: [`SECTOR`]s, from the end of the file on the disk on, as if
+    /// blocks were a sector long. It finds holes the realistic grain only
+    /// reaches when a record starts on a block boundary.
+    Sector,
+}
+
+impl Grain {
+    /// Bytes in one unit.
+    pub fn bytes(self) -> u64 {
+        match self {
+            Grain::Block => BLOCK,
+            Grain::Sector => SECTOR,
+        }
+    }
+}
+
+/// What each unit of old bytes holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StaleFrom {
+    /// A die for each unit: zeros (1 in 6), random bytes (1 in 6), the
+    /// same unit of an old block of the same path (1 in 2), or any old
+    /// block's unit at the same place in its unit (1 in 6). Without an
+    /// old block of the same path, any old block; without any, zeros.
+    Mixed,
+    /// Zeros, through the old-block path: what a block never written
+    /// holds.
+    Zeros,
+    /// Random bytes: a block of a file that is not Oakdb's.
+    Random,
+    /// The unit `shift` units on from this one, of the newest block
+    /// written to `path` by an operation in `ops` (counted as
+    /// [`SimFs::ops`] counts them, the write's own number being the count
+    /// right after it), or zeros if there is none. A test names the old
+    /// bytes it wants with it.
+    Copy {
+        path: PathBuf,
+        shift: i64,
+        ops: Range<u64>,
+    },
+}
+
+/// One unit of old bytes a [`Landing::Stale`] left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StalePiece {
+    /// Where in the file it is.
+    pub at: u64,
+    pub len: u64,
+    pub from: StaleSource,
+}
+
+/// Where a [`StalePiece`] came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StaleSource {
+    Zeros,
+    Random,
+    /// Bytes `offset..offset + len` of the file numbered `inode`, as the
+    /// write numbered `op` left them when the file was at `path`.
+    Block {
+        path: PathBuf,
+        inode: u64,
+        offset: u64,
+        op: u64,
+    },
+}
+
+/// Every version of every block written while [`GrownBytes::Stale`] was
+/// on, by the path the file had and the block's number. Writes are enough:
+/// every byte a file ever held, the part a length change cut off or a
+/// rename replaced included, came from one, and each version is the whole
+/// block as reads saw it right after its write.
+#[derive(Default)]
+struct Blocks {
+    versions: BTreeMap<(PathBuf, u64), Vec<Version>>,
+    /// The operation of each file's last sync, by inode: blocks it wrote
+    /// after that never land as old blocks of the same file in the next
+    /// crash, as landing a length alone means its bytes did not land.
+    synced_at: BTreeMap<u64, u64>,
+}
+
+struct Version {
+    inode: u64,
+    op: u64,
+    bytes: Arc<[u8]>,
+}
+
+impl Blocks {
+    /// Remembers the blocks of `now` that bytes `at` touched, as written by
+    /// operation `op` to the file numbered `inode` at `path`.
+    fn remember(&mut self, path: &Path, inode: u64, op: u64, now: &[u8], at: Range<u64>) {
+        if at.is_empty() {
+            return;
+        }
+        for block in at.start / BLOCK..at.end.div_ceil(BLOCK) {
+            let start = usize::try_from(block * BLOCK).expect("inside a file in memory");
+            let mut bytes = vec![0; BLOCK as usize];
+            if let Some(held) = now.get(start..) {
+                let held = &held[..held.len().min(BLOCK as usize)];
+                bytes[..held.len()].copy_from_slice(held);
+            }
+            let versions = self
+                .versions
+                .entry((path.to_path_buf(), block))
+                .or_default();
+            if versions
+                .last()
+                .is_some_and(|v| v.inode == inode && *v.bytes == bytes[..])
+            {
+                continue;
+            }
+            versions.push(Version {
+                inode,
+                op,
+                bytes: bytes.into(),
+            });
+        }
+    }
+
+    /// Whether `version` may come back past the end of the file numbered
+    /// `inode`: not if it is that file's write since its last sync.
+    fn eligible(&self, version: &Version, inode: u64) -> bool {
+        version.inode != inode
+            || self
+                .synced_at
+                .get(&inode)
+                .is_some_and(|&at| version.op <= at)
+    }
 }
 
 /// What a sector that a torn write did not land holds after the crash
@@ -399,6 +569,15 @@ impl SimFs {
         self.disk().torn_sector = torn_sector;
     }
 
+    /// Sets what the part of a file that grew by its length alone holds
+    /// after a crash (design 0039). It holds across crashes, as it is the
+    /// file system's way. While it is [`GrownBytes::Stale`] the disk
+    /// remembers every block written, which old blocks come from; so turn
+    /// it on before the writes whose blocks should come back.
+    pub fn set_grown_bytes(&self, grown_bytes: GrownBytes) {
+        self.disk().grown_bytes = grown_bytes;
+    }
+
     /// How many operations that change the disk have succeeded since the
     /// disk was made, counted as [`SimFs::fail_after`] counts them.
     pub fn ops(&self) -> u64 {
@@ -419,14 +598,32 @@ impl SimFs {
         undo_renames(&mut disk, &mut rng, &mut report);
         let torn_sector = disk.torn_sector;
         let files = std::mem::take(&mut disk.files);
+        let disk = &mut *disk;
+        let grown = match &disk.grown_bytes {
+            GrownBytes::Zeros => None,
+            GrownBytes::Stale(stale) => Some((stale, &disk.blocks)),
+        };
         for (path, file) in files {
             if !file.entry_synced && rng.coin() {
                 report.vanished.push(path);
                 continue;
             }
             let mut data = file.synced;
+            let grown = grown.map(|(stale, blocks)| Grown {
+                stale,
+                blocks,
+                inode: file.inode,
+            });
             for change in file.waiting {
-                apply_after_crash(&path, &mut data, change, torn_sector, &mut rng, &mut report);
+                apply_after_crash(
+                    &path,
+                    &mut data,
+                    change,
+                    torn_sector,
+                    grown,
+                    &mut rng,
+                    &mut report,
+                );
             }
             disk.files.insert(
                 path,
@@ -438,6 +635,14 @@ impl SimFs {
                     ..File::default()
                 },
             );
+        }
+        // Whatever was written before the crash may come back as an old
+        // block from now on, of the same file too.
+        let ops = disk.ops;
+        if disk.grown_bytes != GrownBytes::Zeros {
+            for file in disk.files.values() {
+                disk.blocks.synced_at.insert(file.inode, ops);
+            }
         }
         disk.boot += 1;
         disk.down = false;
@@ -527,6 +732,14 @@ pub enum Landing {
     LengthOnly {
         zeros_from: u64,
     },
+    /// As [`Landing::LengthOnly`], on a disk whose grown bytes are
+    /// [`GrownBytes::Stale`]: the bytes from `zeros_from` on read as
+    /// zeros except for `pieces`, which hold old bytes (design 0039). A
+    /// landing that would leave no piece is [`Landing::LengthOnly`].
+    Stale {
+        zeros_from: u64,
+        pieces: Vec<StalePiece>,
+    },
 }
 
 impl Landing {
@@ -560,6 +773,7 @@ fn apply_after_crash(
     data: &mut Vec<u8>,
     change: Change,
     torn_sector: TornSector,
+    grown: Option<Grown<'_>>,
     rng: &mut Rng,
     report: &mut CrashReport,
 ) {
@@ -580,6 +794,22 @@ fn apply_after_crash(
             let disk_len = data.len() as u64;
             let zeros_from = (end > disk_len).then(|| offset.max(disk_len));
             let mut landing = Landing::roll(rng, zeros_from);
+            if let (Landing::LengthOnly { zeros_from }, Some(grown)) = (&landing, grown) {
+                // Drawn after the roll, so a seed lands the same writes
+                // as on a disk of zeros.
+                let pieces = grown.pieces(path, *zeros_from, end, rng);
+                if !pieces.is_empty() {
+                    landing = Landing::Stale {
+                        zeros_from: *zeros_from,
+                        pieces: pieces.iter().map(|(piece, _)| piece.clone()).collect(),
+                    };
+                    let new_len = usize::try_from(end).expect("checked when written");
+                    data.resize(new_len, 0);
+                    for (piece, bytes) in pieces {
+                        write_at(data, piece.at, &bytes);
+                    }
+                }
+            }
             match landing {
                 Landing::Lost => {}
                 Landing::Kept => write_at(data, offset, &bytes),
@@ -589,6 +819,8 @@ fn apply_after_crash(
                     let grown = range(offset, bytes.len()).expect("checked when written");
                     data.resize(grown.end, 0);
                 }
+                // Its bytes are in place already.
+                Landing::Stale { .. } => {}
                 Landing::Torn { ref mut sectors } => {
                     // Sectors are counted from the start of the file. A
                     // torn write past the end leaves the file as long as
@@ -617,6 +849,159 @@ fn apply_after_crash(
             });
         }
     }
+}
+
+/// What a crash needs to land old blocks in one file.
+#[derive(Clone, Copy)]
+struct Grown<'a> {
+    stale: &'a Stale,
+    blocks: &'a Blocks,
+    /// The file the write is to.
+    inode: u64,
+}
+
+impl Grown<'_> {
+    /// The old bytes a write to `path` that grew the file from `from` to
+    /// `end` by its length alone leaves, unit by unit, with where each
+    /// came from. The rest of `from..end` reads as zeros.
+    fn pieces(
+        &self,
+        path: &Path,
+        from: u64,
+        end: u64,
+        rng: &mut Rng,
+    ) -> Vec<(StalePiece, Vec<u8>)> {
+        let unit = self.stale.grain.bytes();
+        let mut start = match self.stale.grain {
+            // The block that holds the end stays the file's own.
+            Grain::Block => from.div_ceil(BLOCK) * BLOCK,
+            Grain::Sector => from,
+        };
+        let mut pieces = Vec::new();
+        while start < end {
+            let stop = ((start / unit + 1) * unit).min(end);
+            let len = stop - start;
+            let (from, bytes) = self.unit(path, start, len, rng);
+            pieces.push((
+                StalePiece {
+                    at: start,
+                    len,
+                    from,
+                },
+                bytes,
+            ));
+            start = stop;
+        }
+        pieces
+    }
+
+    /// The old bytes `at..at + len` hold, all inside one unit.
+    fn unit(&self, path: &Path, at: u64, len: u64, rng: &mut Rng) -> (StaleSource, Vec<u8>) {
+        let unit = self.stale.grain.bytes();
+        let index = at / unit;
+        let within = at % unit;
+        let zeros = (StaleSource::Zeros, vec![0; len as usize]);
+        match &self.stale.from {
+            StaleFrom::Zeros => zeros,
+            StaleFrom::Random => random(len, rng),
+            StaleFrom::Copy { path, shift, ops } => {
+                let Some(index) = index.checked_add_signed(*shift) else {
+                    return zeros;
+                };
+                let newest =
+                    self.blocks
+                        .versions
+                        .get(&(path.clone(), index * unit / BLOCK))
+                        .and_then(|versions| {
+                            versions.iter().rev().find(|v| {
+                                ops.contains(&v.op) && self.blocks.eligible(v, self.inode)
+                            })
+                        });
+                match newest {
+                    Some(version) => self.copy(path, version, index * unit + within, len),
+                    None => zeros,
+                }
+            }
+            StaleFrom::Mixed => match rng.below(6) {
+                0 => zeros,
+                1 => random(len, rng),
+                die => {
+                    let same_place = || {
+                        let versions = self
+                            .blocks
+                            .versions
+                            .get(&(path.to_path_buf(), at / BLOCK))?;
+                        let eligible: Vec<&Version> = versions
+                            .iter()
+                            .filter(|v| self.blocks.eligible(v, self.inode))
+                            .collect();
+                        (!eligible.is_empty()).then_some(eligible)
+                    };
+                    if die < 5 {
+                        if let Some(eligible) = same_place() {
+                            let version = eligible[rng.below(eligible.len())];
+                            return self.copy(path, version, at, len);
+                        }
+                    }
+                    self.anywhere(at, len, rng).unwrap_or(zeros)
+                }
+            },
+        }
+    }
+
+    /// The same place in its unit of any old block, of any file: in a
+    /// unit drawn from every unit of every version.
+    fn anywhere(&self, at: u64, len: u64, rng: &mut Rng) -> Option<(StaleSource, Vec<u8>)> {
+        let unit = self.stale.grain.bytes();
+        let per_block = usize::try_from(BLOCK / unit).expect("a few units");
+        let eligible: Vec<(&Path, u64, &Version)> = self
+            .blocks
+            .versions
+            .iter()
+            .flat_map(|((path, block), versions)| {
+                versions
+                    .iter()
+                    .filter(|v| self.blocks.eligible(v, self.inode))
+                    .map(move |v| (path.as_path(), *block, v))
+            })
+            .collect();
+        if eligible.is_empty() {
+            return None;
+        }
+        let pick = rng.below(eligible.len() * per_block);
+        let (path, block, version) = eligible[pick / per_block];
+        let unit_at = block * BLOCK + (pick % per_block) as u64 * unit;
+        Some(self.copy(path, version, unit_at + at % unit, len))
+    }
+
+    /// Bytes `offset..offset + len` of the file `version` is a block of.
+    fn copy(
+        &self,
+        path: &Path,
+        version: &Version,
+        offset: u64,
+        len: u64,
+    ) -> (StaleSource, Vec<u8>) {
+        let start = (offset % BLOCK) as usize;
+        let bytes = version.bytes[start..start + len as usize].to_vec();
+        let from = StaleSource::Block {
+            path: path.to_path_buf(),
+            inode: version.inode,
+            offset,
+            op: version.op,
+        };
+        (from, bytes)
+    }
+}
+
+/// `len` random bytes.
+fn random(len: u64, rng: &mut Rng) -> (StaleSource, Vec<u8>) {
+    let mut bytes = Vec::with_capacity(len as usize);
+    while (bytes.len() as u64) < len {
+        bytes.extend_from_slice(&rng.next().to_le_bytes());
+    }
+    bytes.truncate(len as usize);
+    (StaleSource::Random, bytes)
 }
 
 /// Garbles the bytes of `at` the disk holds: each is flipped, so it is
@@ -877,6 +1262,35 @@ impl SimFile {
     }
 }
 
+impl SimFile {
+    /// Remembers the blocks of this file that the write it just made to
+    /// `at` touched, while [`GrownBytes::Stale`] is on. Right after the
+    /// write, under a second lock: nothing else changes this file between
+    /// the two, as the engine writes a file from one thread at a time.
+    fn remember(&self, at: Range<u64>) {
+        let mut disk = lock(&self.disk);
+        if disk.grown_bytes == GrownBytes::Zeros || disk.boot != self.boot {
+            return;
+        }
+        let disk = &mut *disk;
+        let op = disk.ops;
+        if let Some((path, file)) = disk.files.iter().find(|(_, f)| f.inode == self.inode) {
+            disk.blocks.remember(path, self.inode, op, &file.now, at);
+        }
+    }
+
+    /// Notes that this file was just synced: its blocks written before
+    /// may come back as its own old blocks.
+    fn remember_sync(&self) {
+        let mut disk = lock(&self.disk);
+        if disk.grown_bytes == GrownBytes::Zeros || disk.boot != self.boot {
+            return;
+        }
+        let op = disk.ops;
+        disk.blocks.synced_at.insert(self.inode, op);
+    }
+}
+
 impl FsFile for SimFile {
     fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         self.with(Access::Read, |file, _| {
@@ -900,7 +1314,9 @@ impl FsFile for SimFile {
                 offset,
                 bytes: buf.to_vec(),
             });
-        })
+        })?;
+        self.remember(offset..offset + buf.len() as u64);
+        Ok(())
     }
 
     fn size(&self) -> io::Result<u64> {
@@ -939,7 +1355,9 @@ impl FsFile for SimFile {
                     Change::SetLen(len) => file.synced.resize(len, 0),
                 }
             }
-        })
+        })?;
+        self.remember_sync();
+        Ok(())
     }
 }
 
