@@ -1,0 +1,19 @@
+warning: load average 6.2 is over half of 8 cores: something else is running
+w1 clients=2000 round=0 async: per_second=218269.8 p99_us=29184.0 rss_mid=50512 connect_failures=0 
+w1 clients=2000 round=0 noclose: per_second=223810.1 p99_us=27136.0 rss_mid=51232 connect_failures=0 
+w1 clients=2000 round=0 nolifo: per_second=218492.1 p99_us=29184.0 rss_mid=50832 connect_failures=0 
+w1 clients=2000 round=1 nolifo: per_second=219057.8 p99_us=28160.0 rss_mid=50896 connect_failures=0 
+w1 clients=2000 round=1 noclose: per_second=222154.9 p99_us=27136.0 rss_mid=50864 connect_failures=0 
+w1 clients=2000 round=1 async: per_second=218626.3 p99_us=29184.0 rss_mid=51088 connect_failures=0 
+w1 clients=2000 round=2 async: per_second=219885.8 p99_us=29184.0 rss_mid=51072 connect_failures=0 
+w1 clients=2000 round=2 noclose: per_second=222269.0 p99_us=27136.0 rss_mid=50960 connect_failures=0 
+w1 clients=2000 round=2 nolifo: per_second=217136.1 p99_us=29184.0 rss_mid=50976 connect_failures=0 
+w1 clients=2000 round=3 nolifo: per_second=218405.2 p99_us=29184.0 rss_mid=51328 connect_failures=0 
+w1 clients=2000 round=3 noclose: per_second=221954.5 p99_us=27136.0 rss_mid=50592 connect_failures=0 
+w1 clients=2000 round=3 async: per_second=218606.2 p99_us=29184.0 rss_mid=50992 connect_failures=0 
+w1 clients=2000 round=4 async: per_second=218445.6 p99_us=29184.0 rss_mid=51072 connect_failures=0 
+w1 clients=2000 round=4 noclose: per_second=223982.0 p99_us=27136.0 rss_mid=51584 connect_failures=0 
+w1 clients=2000 round=4 nolifo: per_second=217143.1 p99_us=29184.0 rss_mid=51232 connect_failures=0 
+w1 clients=2000 round=5 nolifo: per_second=218875.8 p99_us=29184.0 rss_mid=51200 connect_failures=0 
+w1 clients=2000 round=5 noclose: per_second=222339.2 p99_us=27136.0 rss_mid=51440 connect_failures=0 
+w1 clients=2000 round=5 async: per_second=218949.5 p99_us=28160.0 rss_mid=50976 connect_failures=0 

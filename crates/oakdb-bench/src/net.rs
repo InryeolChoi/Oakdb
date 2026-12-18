@@ -560,6 +560,9 @@ pub struct LoadOutcome {
     pub thread_min: u64,
     /// The most requests one client had counted.
     pub thread_max: u64,
+    /// Every connected client's count of requests, one value each: how
+    /// evenly the server served them (design 0037 Q2).
+    pub per_client: Histogram,
     /// From starting to connect until every client had said HELLO: a burst
     /// of `clients` connections at once (design 0029 Q1).
     pub connect_us: u64,
@@ -574,6 +577,12 @@ pub struct LoadOutcome {
     pub reject_us: u64,
     /// This process's CPU time during the window, user and system, in µs.
     pub cpu_us: u64,
+    /// This process's context switches during the window, all of them.
+    pub load_csw: u64,
+    /// This process's involuntary context switches during the window.
+    pub load_nivcsw: u64,
+    /// What the scheduler says of this process during the window.
+    pub load_sched: Option<SchedUsage>,
     /// N5: what the hot counters add up to after the run.
     pub hot_sum: Option<u64>,
     /// Closed loop: clients ÷ (throughput × mean latency), which Little's
@@ -619,8 +628,8 @@ impl LoadOutcome {
              total_commits={} per_second={:.1} errors={} retries={} unanswered={} p50_us={:.1} \
              p99_us={:.1} p999_us={p999} mean_us={:.1} thread_min={} thread_max={} \
              connect_us={} connect_failures={} connect_retries={} rejected={} reject_us={} late_p99_us={:.1} \
-             little={} load_cpu_us={} hot_sum={} big_commits={} big_total={} big_per_second={:.2} big_p50_us={:.1} \
-             big_p99_us={:.1} big_rows={} hist={} late_hist={} big_hist={}",
+             little={} load_cpu_us={} load_csw={} load_nivcsw={} client_p1={:.1} client_p50={:.1} {} hot_sum={} big_commits={} big_total={} big_per_second={:.2} big_p50_us={:.1} \
+             big_p99_us={:.1} big_rows={} hist={} late_hist={} big_hist={} client_hist={}",
             c.driver.name(),
             c.clients,
             c.big_readers,
@@ -647,6 +656,11 @@ impl LoadOutcome {
             self.late.quantile(0.99),
             self.little.map_or(String::new(), |l| format!("{l:.3}")),
             self.cpu_us,
+            self.load_csw,
+            self.load_nivcsw,
+            self.per_client.quantile(0.01),
+            self.per_client.quantile(0.5),
+            SchedUsage::fields(self.load_sched.as_ref(), "load"),
             self.hot_sum.map_or(String::new(), |s| s.to_string()),
             self.big_commits,
             self.big_total,
@@ -657,6 +671,7 @@ impl LoadOutcome {
             self.latency.encode(),
             self.late.encode(),
             self.big_latency.encode(),
+            self.per_client.encode(),
         )
     }
 }
@@ -705,6 +720,187 @@ fn sleep_until(at: Instant) {
     if at > now {
         thread::sleep(at - now);
     }
+}
+
+/// This process's CPU time and context switches at one moment, to take
+/// the window's share as a difference.
+#[derive(Clone, Copy)]
+struct Usage {
+    cpu_us: u64,
+    csw: u64,
+    nivcsw: u64,
+    sched: Option<SchedUsage>,
+}
+
+impl Usage {
+    fn now() -> Usage {
+        Usage {
+            cpu_us: cpu_us(),
+            csw: context_switches(),
+            nivcsw: involuntary_context_switches(),
+            sched: SchedUsage::now(),
+        }
+    }
+
+    /// What grew since `from`.
+    fn since(from: Usage) -> Usage {
+        let now = Usage::now();
+        Usage {
+            cpu_us: now.cpu_us.saturating_sub(from.cpu_us),
+            csw: now.csw.saturating_sub(from.csw),
+            nivcsw: now.nivcsw.saturating_sub(from.nivcsw),
+            sched: now.sched.zip(from.sched).map(|(n, f)| n.since(&f)),
+        }
+    }
+}
+
+/// This process's involuntary context switches so far, all threads, as
+/// `getrusage` says (design 0037 Q2). On Linux, a thread taken off its
+/// core while it could still run. macOS fills it as all switches less the
+/// sleeps of its BSD layer (`calcru`), so a thread asleep in `kevent`
+/// counts as involuntary there: read [`SchedUsage::runnable_ns`] instead.
+pub fn involuntary_context_switches() -> u64 {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: as in `cpu_us`.
+    let usage = unsafe {
+        libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr());
+        usage.assume_init()
+    };
+    usage.ru_nivcsw as u64
+}
+
+/// What the scheduler says of this process so far, all threads (design
+/// 0037 Q2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchedUsage {
+    /// CPU time, user and system, in ns, from the same source as the rest.
+    pub cpu_ns: u64,
+    /// Time its threads were ready to run but waited for a core, in ns:
+    /// macOS's `ri_runnable_time` less the CPU time (it counts running
+    /// too), Linux's run delay in `schedstat`.
+    pub runnable_ns: u64,
+    /// CPU time on performance cores, in ns (macOS's `ri_user_ptime` and
+    /// `ri_system_ptime`); `None` where cores are all alike.
+    pub pcore_cpu_ns: Option<u64>,
+}
+
+impl SchedUsage {
+    /// Now, or `None` if the system would not say.
+    pub fn now() -> Option<SchedUsage> {
+        sched_usage()
+    }
+
+    /// What grew since `from`.
+    pub fn since(&self, from: &SchedUsage) -> SchedUsage {
+        SchedUsage {
+            cpu_ns: self.cpu_ns.saturating_sub(from.cpu_ns),
+            runnable_ns: self.runnable_ns.saturating_sub(from.runnable_ns),
+            pcore_cpu_ns: self
+                .pcore_cpu_ns
+                .zip(from.pcore_cpu_ns)
+                .map(|(a, b)| a.saturating_sub(b)),
+        }
+    }
+
+    /// `server_` or `load_` fields in µs: `runnable_us`, `rcpu_us` (the CPU
+    /// time from this source) and `pcore_us` (empty off macOS).
+    pub fn fields(usage: Option<&SchedUsage>, prefix: &str) -> String {
+        let us = |ns: u64| (ns / 1000).to_string();
+        format!(
+            "{prefix}_runnable_us={} {prefix}_rcpu_us={} {prefix}_pcore_us={}",
+            usage.map_or(String::new(), |u| us(u.runnable_ns)),
+            usage.map_or(String::new(), |u| us(u.cpu_ns)),
+            usage.and_then(|u| u.pcore_cpu_ns).map_or(String::new(), us),
+        )
+    }
+}
+
+/// `struct rusage_info_v6` of macOS's `<sys/resource.h>`, which the libc
+/// crate stops short of (it has v4).
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct RusageInfoV6 {
+    ri_uuid: [u8; 16],
+    /// `ri_user_time` up to `ri_interval_max_phys_footprint`: 34 counts.
+    before_runnable: [u64; 34],
+    ri_runnable_time: u64,
+    ri_flags: u64,
+    ri_user_ptime: u64,
+    ri_system_ptime: u64,
+    /// `ri_pinstructions` to the end, 9 reserved counts included.
+    rest: [u64; 18],
+}
+
+#[cfg(target_os = "macos")]
+fn sched_usage() -> Option<SchedUsage> {
+    const RUSAGE_INFO_V6: libc::c_int = 6;
+    let mut info = std::mem::MaybeUninit::<RusageInfoV6>::zeroed();
+    // SAFETY: `proc_pid_rusage` writes a `rusage_info_v6` for flavor 6
+    // into the buffer, which is one; this process's pid is valid.
+    let failed = unsafe {
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            RUSAGE_INFO_V6,
+            info.as_mut_ptr().cast::<libc::rusage_info_t>(),
+        )
+    };
+    if failed != 0 {
+        return None;
+    }
+    // SAFETY: filled by the call above, or zeroed.
+    let info = unsafe { info.assume_init() };
+    // The times are in Mach absolute time units, not ns, on Apple silicon.
+    // libc's `mach_timebase_info` is deprecated for the mach2 crate; one
+    // call does not need a crate.
+    #[repr(C)]
+    struct Timebase {
+        numer: u32,
+        denom: u32,
+    }
+    extern "C" {
+        fn mach_timebase_info(info: *mut Timebase) -> libc::c_int;
+    }
+    let mut base = Timebase { numer: 1, denom: 1 };
+    // SAFETY: writes the struct it is given, laid out as C's.
+    unsafe { mach_timebase_info(&mut base) };
+    let ns =
+        |t: u64| (u128::from(t) * u128::from(base.numer) / u128::from(base.denom.max(1))) as u64;
+    let (user, system) = (info.before_runnable[0], info.before_runnable[1]);
+    Some(SchedUsage {
+        cpu_ns: ns(user + system),
+        runnable_ns: waiting_ns(ns(info.ri_runnable_time), ns(user + system)),
+        pcore_cpu_ns: Some(ns(info.ri_user_ptime + info.ri_system_ptime)),
+    })
+}
+
+/// The time a process's threads waited for a core, from macOS's
+/// `ri_runnable_time`, which counts the time they ran as well (checked
+/// with spinning threads: see the test), and their CPU time.
+#[cfg(target_os = "macos")]
+fn waiting_ns(runnable_total_ns: u64, cpu_ns: u64) -> u64 {
+    runnable_total_ns.saturating_sub(cpu_ns)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sched_usage() -> Option<SchedUsage> {
+    // `/proc/self/task/<tid>/schedstat`: time on the CPU, time waiting on
+    // a run queue, both in ns, then slices. Threads that ended are gone.
+    let mut usage = SchedUsage {
+        cpu_ns: 0,
+        runnable_ns: 0,
+        pcore_cpu_ns: None,
+    };
+    for task in std::fs::read_dir("/proc/self/task").ok()?.flatten() {
+        let Ok(text) = std::fs::read_to_string(task.path().join("schedstat")) else {
+            continue;
+        };
+        let mut it = text
+            .split_whitespace()
+            .map(|v| v.parse::<u64>().unwrap_or(0));
+        usage.cpu_ns += it.next().unwrap_or(0);
+        usage.runnable_ns += it.next().unwrap_or(0);
+    }
+    Some(usage)
 }
 
 /// This process's CPU time so far, user and system, in µs.
@@ -995,13 +1191,13 @@ pub fn run_load(config: &LoadConfig) -> LoadOutcome {
                 .expect("start an extra client thread");
         }
         sleep_until(w.from);
-        let cpu_from = cpu_us();
+        let cpu_from = Usage::now();
         let end = match config.mode {
             Mode::Idle { hold } => w.from + hold,
             _ => w.to,
         };
         sleep_until(end);
-        let cpu = cpu_us() - cpu_from;
+        let cpu = Usage::since(cpu_from);
         stop.store(true, Ordering::Release);
         let counted: Vec<Counted> = clients
             .into_iter()
@@ -1018,7 +1214,7 @@ fn outcome(
     config: &LoadConfig,
     counted: Vec<Counted>,
     connect_us: u64,
-    cpu: u64,
+    cpu: Usage,
     rejected: u64,
     reject_us: u64,
 ) -> LoadOutcome {
@@ -1063,7 +1259,17 @@ fn outcome(
         connect_retries: sum(|c| c.connect_retries) + big_sum(|c| c.connect_retries),
         rejected,
         reject_us,
-        cpu_us: cpu,
+        cpu_us: cpu.cpu_us,
+        load_csw: cpu.csw,
+        load_nivcsw: cpu.nivcsw,
+        load_sched: cpu.sched,
+        per_client: {
+            let mut h = Histogram::new();
+            for c in &connected {
+                h.record(c.commits);
+            }
+            h
+        },
         hot_sum: (config.workload == NetWorkload::N5)
             .then(|| hot_sum(config.addr))
             .flatten(),
@@ -1243,13 +1449,13 @@ fn run_async(config: &LoadConfig, workers: Option<usize>) -> LoadOutcome {
         window.set(w).unwrap_or_else(|_| unreachable!("set once"));
         go.wait().await;
         tokio::time::sleep_until(w.from.into()).await;
-        let cpu_from = cpu_us();
+        let cpu_from = Usage::now();
         let end = match config.mode {
             Mode::Idle { hold } => w.from + hold,
             _ => w.to,
         };
         tokio::time::sleep_until(end.into()).await;
-        let cpu = cpu_us() - cpu_from;
+        let cpu = Usage::since(cpu_from);
         stop.store(true, Ordering::Release);
         let mut counted = Vec::with_capacity(tasks.len());
         for task in tasks {
@@ -1366,6 +1572,31 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::sync::mpsc;
+
+    /// PR #112 review B1: the struct was 8 bytes short, so the kernel wrote
+    /// past it and `runnable` read `ri_interval_max_phys_footprint`. The
+    /// numbers are the SDK's `sizeof` and `offsetof`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rusage_info_v6_is_laid_out_as_the_sdk_says() {
+        assert_eq!(std::mem::size_of::<RusageInfoV6>(), 464);
+        assert_eq!(std::mem::offset_of!(RusageInfoV6, ri_runnable_time), 288);
+        assert_eq!(std::mem::offset_of!(RusageInfoV6, ri_flags), 296);
+        assert_eq!(std::mem::offset_of!(RusageInfoV6, ri_user_ptime), 304);
+        assert_eq!(std::mem::offset_of!(RusageInfoV6, ri_system_ptime), 312);
+    }
+
+    /// `ri_runnable_time` counts running and waiting alike: one spinning
+    /// thread on an idle M3 for 2 s gave 2.01 s of it and 1.99 s of CPU;
+    /// 16 threads on 8 cores, 32.2 s and 15.5 s. The wait is the rest.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_wait_for_a_core_is_runnable_time_less_cpu_time() {
+        assert_eq!(waiting_ns(2_010, 1_990), 20);
+        assert_eq!(waiting_ns(32_160, 15_480), 16_680);
+        // Counted at slightly different moments: never below zero.
+        assert_eq!(waiting_ns(1_990, 2_010), 0);
+    }
 
     /// Issue #97: a server that let a client in and never answered kept
     /// the load generator waiting forever. A handshake that times out is

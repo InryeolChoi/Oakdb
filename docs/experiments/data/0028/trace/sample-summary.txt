@@ -1,0 +1,87 @@
+# sample(1) of the async server, 2000 clients W1, 5 s at 20 s into the round (E5). Full file not kept (1 MB).
+Analysis of sampling net_server (pid 19615) every 1 millisecond
+Process:         net_server [19615]
+Path:            /Users/USER/*/net_server
+Load Address:    0x1049f4000
+Identifier:      net_server
+Version:         0
+Code Type:       ARM64
+Platform:        macOS
+Parent Process:  zsh [19604]
+Target Type:     live task
+
+Date/Time:       2026-12-18 05:33:23.513 +0900
+Launch Time:     2026-12-18 05:33:01.380 +0900
+OS Version:      macOS 27.0.1 (26A434)
+Report Version:  7
+Analysis Tool:   /usr/bin/sample
+
+Physical footprint:         48.3M
+Physical footprint (peak):  48.3M
+Idle exit:                  untracked
+
+Sort by top of stack, same collapsed (when >= 5):
+        __psynch_mutexwait  (in libsystem_kernel.dylib)        4541
+        __psynch_cvwait  (in libsystem_kernel.dylib)        3134
+        __recvfrom  (in libsystem_kernel.dylib)        2313
+        writev  (in libsystem_kernel.dylib)        2294
+        __sigwait  (in libsystem_kernel.dylib)        1567
+        read  (in libsystem_kernel.dylib)        1567
+        semaphore_timedwait_trap  (in libsystem_kernel.dylib)        1565
+        _RNvMsf_NtNtCsdWyZefkPuwG_5tokio4sync6notifyNtB5_15NotifiedProject13poll_notified  (in net_server)        197
+        _xzm_free_tc  (in libsystem_malloc.dylib)        170
+        _xzm_malloc_tc  (in libsystem_malloc.dylib)        162
+        kevent  (in libsystem_kernel.dylib)        141
+        _RNvMs0_NtCsbGzsirNqYdG_5oakdb4pageNtB5_4Page6search  (in net_server)        130
+        _platform_memcmp  (in libsystem_platform.dylib)        100
+        <deduplicated_symbol>  (in net_server)        99
+        __psynch_mutexdrop  (in libsystem_kernel.dylib)        94
+        _RNCINvNtCskDua3j09zAa_12oakdb_server12async_server7closingNtNtCsbGzsirNqYdG_5oakdb2fs5StdFsE0Cs8vXLutFYBVE_10net_server  (in net_server)        89
+        _platform_memmove  (in libsystem_platform.dylib)        78
+        _RNCINvNtNtCsdWyZefkPuwG_5tokio4sync5watch12changed_implbE0Cs8vXLutFYBVE_10net_server  (in net_server)        77
+        _malloc_zone_malloc  (in libsystem_malloc.dylib)        62
+        _RNvNtCsb99SHrr4odb_9oakdb_sql5lexer8tokenize  (in net_server)        51
+        _free  (in libsystem_malloc.dylib)        50
+        xzm_malloc_zone_size  (in libsystem_malloc.dylib)        50
+        xzm_malloc_zone_malloc_type_realloc  (in libsystem_malloc.dylib)        46
+        DYLD-STUB$$malloc  (in net_server)        44
+        _RNCINvNtCskDua3j09zAa_12oakdb_server12async_server10read_frameNtNtCsbGzsirNqYdG_5oakdb2fs5StdFsE0Cs8vXLutFYBVE_10net_server  (in net_server)        44
+        mach_absolute_time  (in libsystem_kernel.dylib)        44
+        _xzm_free  (in libsystem_malloc.dylib)        43
+        _RINvNtCsjIpoRzUjyHQ_4core3ptr9drop_glueNCINvNtCskDua3j09zAa_12oakdb_server12async_server7closingNtCs9w7c6NfkeWy_11oakdb_bench8NoSyncFsE0ECs8vXLutFYBVE_10net_server  (in net_server)        41
+        _RNvNtCsb99SHrr4odb_9oakdb_sql7planner11leaf_scalar  (in net_server)        36
+        _RNvNtCsb99SHrr4odb_9oakdb_sql7planner9condition  (in net_server)        36
+        pthread_mutex_lock  (in libsystem_pthread.dylib)        36
+        _RNvMs0_NtCsbGzsirNqYdG_5oakdb4pageNtB5_4Page4slot  (in net_server)        33
+        _tlv_get_addr  (in libdyld.dylib)        33
+        _RNvMNtCsb99SHrr4odb_9oakdb_sql7sessionINtB2_9SessionOnINtNtCs6zY7rJBZy9D_5alloc4sync3ArcNtNtCsbGzsirNqYdG_5oakdb2db2DbEE19start_prepared_intoCs8vXLutFYBVE_10net_server  (in net_server)        32
+        _RNvNtCsb99SHrr4odb_9oakdb_sql7planner9predicate  (in net_server)        30
+        _xzm_xzone_malloc_small_freelist  (in libsystem_malloc.dylib)        30
+        pthread_mutex_unlock  (in libsystem_pthread.dylib)        30
+        _xzm_xzone_malloc_tiny  (in libsystem_malloc.dylib)        29
+        _RNCNvNtCskDua3j09zAa_12oakdb_server12async_server5write0Cs8vXLutFYBVE_10net_server  (in net_server)        28
+
+## mutex waits on worker threads, by what holds them (attr.py)
+worker samples 12536
+1979 15.8% tokio Notify
+1960 15.6% oakdb: _RNvMs3_NtCsbGzsirNqYdG_5oakdb2dbNtB5_6Shared9committed  (in net_server) + 28  [0x104c4db9c]
+410 3.3% Notify drop (closing)
+180 1.4% tokio scheduler: 6workerNtNtB7_6handle6Handle16next_remote_task  (in net_server) + 40  [0x104c220
+10 0.1% tokio worker loop (shared queue / park)
+2 0.0% tokio scheduler: 6workerNtNtB8_6handle6HandleINtNtB8_8overflow8OverflowINtNtCs6zY7rJBZy9D_5alloc4
+
+## chains (attr2.py)
+1979 _RNvMsf_NtNtCsdWyZefkPuwG_5tokio4sync6notifyNtB5_15NotifiedProject13poll_notified <- fkPuwG_5tokio4sync6notifyNtB5_8NotifiedNtNtNtCsjIpoRzUjyHQ_4core6future6future6Future4poll <- _RNCINvNtNtCsdWyZefkPuwG_5tokio4sync5watch12changed_implbE0Cs8vXLutFYBVE_10net_server <- _server12async_server7closingNtNtCsbGzsirNqYdG_5oakdb2fs5StdFsE0Cs8vXLutFYBVE_10net_server 
+
+1154 _RNvMs3_NtCsbGzsirNqYdG_5oakdb2dbNtB5_6Shared9committed <- dbINtB5_5TxnOnINtNtCs6zY7rJBZy9D_5alloc4sync3ArcNtB5_2DbEE5beginCs8vXLutFYBVE_10net_server <- tNtCs6zY7rJBZy9D_5alloc4sync3ArcNtNtCsbGzsirNqYdG_5oakdb2db2DbEECs8vXLutFYBVE_10net_server <- oc4sync3ArcNtNtCsbGzsirNqYdG_5oakdb2db2DbEE19start_prepared_intoCs8vXLutFYBVE_10net_server 
+
+806 _RNvMs3_NtCsbGzsirNqYdG_5oakdb2dbNtB5_6Shared9committed <- YdG_5oakdb2db5TxnOnINtNtCs6zY7rJBZy9D_5alloc4sync3ArcNtBE_2DbEEECs8vXLutFYBVE_10net_server <- tNtCs6zY7rJBZy9D_5alloc4sync3ArcNtNtCsbGzsirNqYdG_5oakdb2db2DbEECs8vXLutFYBVE_10net_server <- oc4sync3ArcNtNtCsbGzsirNqYdG_5oakdb2db2DbEE19start_prepared_intoCs8vXLutFYBVE_10net_server 
+
+410 _RNvMsf_NtNtCsdWyZefkPuwG_5tokio4sync6notifyNtB5_15NotifiedProject13drop_notified <- CsdWyZefkPuwG_5tokio4sync6notifyNtB5_8NotifiedNtNtNtCsjIpoRzUjyHQ_4core3ops4drop4Drop4drop <- r12async_server7closingNtCs9w7c6NfkeWy_11oakdb_bench8NoSyncFsE0ECs8vXLutFYBVE_10net_server <- _10buf_reader9BufReaderNtNtNtNtB2F_3net3tcp6stream9TcpStreamEEEECs8vXLutFYBVE_10net_server 
+
+180 kPuwG_5tokio7runtime9scheduler12multi_thread6workerNtNtB7_6handle6Handle16next_remote_task <- RNvMs_NtNtNtNtCsdWyZefkPuwG_5tokio7runtime9scheduler12multi_thread6workerNtB4_7Context3run <- dINtB3_6ScopedNtNtB7_9scheduler7ContextE3setNCNCNvNtNtB15_12multi_thread6worker3run00uEB9_ <- ntime7context7runtime13enter_runtimeNCNvNtNtNtB6_9scheduler12multi_thread6worker3run0uEB8_ 
+
+10 RNvMs_NtNtNtNtCsdWyZefkPuwG_5tokio7runtime9scheduler12multi_thread6workerNtB4_7Context3run <- dINtB3_6ScopedNtNtB7_9scheduler7ContextE3setNCNCNvNtNtB15_12multi_thread6worker3run00uEB9_ <- ntime7context7runtime13enter_runtimeNCNvNtNtNtB6_9scheduler12multi_thread6worker3run0uEB8_ <- _RNvNtNtNtNtCsdWyZefkPuwG_5tokio7runtime9scheduler12multi_thread6worker3run 
+
+2 overflow13BatchTaskIterB1W_EINtNtNtB2T_7sources4once4OnceINtNtBc_4task8NotifiedB1W_EEEEBe_ <- tB6_5LocalINtNtCs6zY7rJBZy9D_5alloc4sync3ArcNtNtB8_6handle6HandleEE13push_overflowB1U_EBe_ <- alINtNtCs6zY7rJBZy9D_5alloc4sync3ArcNtNtB8_6handle6HandleEE21push_back_or_overflowB1U_EBe_ <- ZefkPuwG_5tokio7runtime9scheduler12multi_thread6workerNtNtB7_6handle6Handle13schedule_task 
+

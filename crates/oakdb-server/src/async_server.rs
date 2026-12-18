@@ -61,8 +61,8 @@ use crate::server::{
 type Conn = BufReader<TcpStream>;
 
 /// The runtime the async server runs on: `workers` worker threads, or one
-/// per CPU core.
-pub(crate) fn runtime(workers: Option<usize>) -> io::Result<Runtime> {
+/// per CPU core, with `tuning`'s experiment knobs, if any.
+pub(crate) fn runtime(workers: Option<usize>, tuning: Tuning) -> io::Result<Runtime> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder
         .enable_io()
@@ -78,7 +78,223 @@ pub(crate) fn runtime(workers: Option<usize>) -> io::Result<Runtime> {
     builder
         .worker_threads(workers)
         .max_blocking_threads(workers * 2);
-    builder.build()
+    tuning.apply(&mut builder);
+    let runtime = builder.build()?;
+    if tuning.trace {
+        trace(runtime.handle().clone());
+    }
+    Ok(runtime)
+}
+
+/// `OAKDB_TOKIO_TRACE=1` (design 0037 E5): a thread that looks at the
+/// runtime every millisecond and, each second, logs how deep the shared
+/// queue was, how busy the workers were and how often they parked. Only
+/// tokio's stable metrics. It lives until the process ends: an experiment
+/// tool, not for a server that keeps running.
+fn trace(handle: tokio::runtime::Handle) {
+    let spawned = std::thread::Builder::new()
+        .name("oakdb tokio trace".into())
+        .spawn(move || {
+            let metrics = handle.metrics();
+            let workers = metrics.num_workers();
+            let busy = |m: &tokio::runtime::RuntimeMetrics| -> Duration {
+                (0..workers).map(|w| m.worker_total_busy_duration(w)).sum()
+            };
+            let parks = |m: &tokio::runtime::RuntimeMetrics| -> u64 {
+                (0..workers).map(|w| m.worker_park_count(w)).sum()
+            };
+            loop {
+                let (start, busy_from, parks_from) =
+                    (Instant::now(), busy(&metrics), parks(&metrics));
+                let (mut samples, mut sum, mut max, mut nonzero) = (0u64, 0u64, 0usize, 0u64);
+                while start.elapsed() < Duration::from_secs(1) {
+                    let depth = metrics.global_queue_depth();
+                    samples += 1;
+                    sum += depth as u64;
+                    max = max.max(depth);
+                    nonzero += u64::from(depth > 0);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let took = start.elapsed().as_secs_f64();
+                eprintln!(
+                    "oakdb: tokio trace: global_queue_mean={:.1} global_queue_max={max} \
+                     global_queue_nonzero={:.3} busy_workers={:.2} parks_per_s={:.0}",
+                    sum as f64 / samples.max(1) as f64,
+                    nonzero as f64 / samples.max(1) as f64,
+                    (busy(&metrics) - busy_from).as_secs_f64() / took,
+                    (parks(&metrics) - parks_from) as f64 / took,
+                );
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("oakdb: could not start the tokio trace: {e}");
+    }
+}
+
+/// Hidden knobs for the tail-latency investigation (issue #95, design 0037
+/// Q5): read from `OAKDB_TOKIO_*` variables by the async server only, in
+/// no help text. None set, the runtime is built as it always was.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tuning {
+    /// `OAKDB_TOKIO_EVENT_INTERVAL`: tasks a worker runs between looks at
+    /// the sockets (tokio's default 61).
+    pub(crate) event_interval: Option<u32>,
+    /// `OAKDB_TOKIO_GLOBAL_QUEUE_INTERVAL`: tasks a worker runs between
+    /// looks at the shared queue (tokio's default: chosen as it runs).
+    pub(crate) global_queue_interval: Option<u32>,
+    /// `OAKDB_TOKIO_QOS`: the macOS QoS class every worker thread asks
+    /// for, which steers it to performance or efficiency cores. Ignored
+    /// elsewhere.
+    pub(crate) qos: Option<Qos>,
+    /// `OAKDB_TOKIO_TRACE=1`: log the runtime's queue and workers each
+    /// second (design 0037 E5).
+    pub(crate) trace: bool,
+}
+
+/// A macOS QoS class, as `OAKDB_TOKIO_QOS` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Qos {
+    UserInteractive,
+    UserInitiated,
+    Utility,
+    Background,
+}
+
+impl Qos {
+    const NAMES: [(&'static str, Qos); 4] = [
+        ("user-interactive", Qos::UserInteractive),
+        ("user-initiated", Qos::UserInitiated),
+        ("utility", Qos::Utility),
+        ("background", Qos::Background),
+    ];
+
+    fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(_, q)| *q == self)
+            .map_or("", |(n, _)| n)
+    }
+
+    /// Asks for this class for the calling thread; a no-op off macOS.
+    fn set_for_this_thread(self) {
+        #[cfg(target_os = "macos")]
+        {
+            use libc::qos_class_t::{
+                QOS_CLASS_BACKGROUND, QOS_CLASS_USER_INITIATED, QOS_CLASS_USER_INTERACTIVE,
+                QOS_CLASS_UTILITY,
+            };
+            let class = match self {
+                Qos::UserInteractive => QOS_CLASS_USER_INTERACTIVE,
+                Qos::UserInitiated => QOS_CLASS_USER_INITIATED,
+                Qos::Utility => QOS_CLASS_UTILITY,
+                Qos::Background => QOS_CLASS_BACKGROUND,
+            };
+            // SAFETY: sets the calling thread's own class; no pointers.
+            let failed = unsafe { libc::pthread_set_qos_class_self_np(class, 0) };
+            if failed != 0 {
+                eprintln!("oakdb: could not set a worker's QoS class: error {failed}");
+            }
+        }
+    }
+}
+
+impl Tuning {
+    /// The variables that hold the knobs.
+    const EVENT_INTERVAL: &'static str = "OAKDB_TOKIO_EVENT_INTERVAL";
+    const GLOBAL_QUEUE_INTERVAL: &'static str = "OAKDB_TOKIO_GLOBAL_QUEUE_INTERVAL";
+    const QOS: &'static str = "OAKDB_TOKIO_QOS";
+    const TRACE: &'static str = "OAKDB_TOKIO_TRACE";
+
+    /// The knobs in this process's environment.
+    pub(crate) fn from_env() -> Result<Tuning, String> {
+        tuning_from(|name| std::env::var(name).ok())
+    }
+
+    /// Whether no knob is set.
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Tuning::default()
+    }
+
+    /// The line the server logs at start when a knob is set, or `None`.
+    pub(crate) fn describe(&self) -> Option<String> {
+        if self.is_default() {
+            return None;
+        }
+        let or_default = |v: Option<u32>| v.map_or("default".to_string(), |v| v.to_string());
+        Some(format!(
+            "OAKDB_TOKIO knobs for an experiment: event_interval={} global_queue_interval={} qos={} \
+             trace={}",
+            or_default(self.event_interval),
+            or_default(self.global_queue_interval),
+            self.qos.map_or("default", Qos::name),
+            u8::from(self.trace),
+        ))
+    }
+
+    /// Sets the knobs that are set on `builder`, and only those.
+    fn apply(self, builder: &mut tokio::runtime::Builder) {
+        if let Some(n) = self.event_interval {
+            builder.event_interval(n);
+        }
+        if let Some(n) = self.global_queue_interval {
+            builder.global_queue_interval(n);
+        }
+        if let Some(qos) = self.qos {
+            builder.on_thread_start(move || qos.set_for_this_thread());
+        }
+    }
+}
+
+/// [`Tuning`] from `get`, which reads a variable: a count must be a whole
+/// number above 0 (tokio panics on 0), a QoS one of [`Qos::NAMES`].
+pub(crate) fn tuning_from(get: impl Fn(&str) -> Option<String>) -> Result<Tuning, String> {
+    let count = |name: &str| -> Result<Option<u32>, String> {
+        match get(name) {
+            None => Ok(None),
+            Some(v) => match v.parse::<u32>() {
+                Ok(n) if n > 0 => Ok(Some(n)),
+                _ => Err(format!("{name}={v:?}: expected a whole number above 0")),
+            },
+        }
+    };
+    let qos = match get(Tuning::QOS) {
+        None => None,
+        Some(v) => Some(
+            Qos::NAMES
+                .iter()
+                .find(|(n, _)| *n == v)
+                .map(|(_, q)| *q)
+                .ok_or_else(|| {
+                    let names: Vec<&str> = Qos::NAMES.iter().map(|(n, _)| *n).collect();
+                    format!(
+                        "{}={v:?}: expected one of {}",
+                        Tuning::QOS,
+                        names.join(", ")
+                    )
+                })?,
+        ),
+    };
+    let trace = match get(Tuning::TRACE).as_deref() {
+        None | Some("0") => false,
+        Some("1") => true,
+        Some(v) => return Err(format!("{}={v:?}: expected 0 or 1", Tuning::TRACE)),
+    };
+    Ok(Tuning {
+        event_interval: count(Tuning::EVENT_INTERVAL)?,
+        global_queue_interval: count(Tuning::GLOBAL_QUEUE_INTERVAL)?,
+        qos,
+        trace,
+    })
+}
+
+/// The QoS class of the calling thread, as a number (tests only).
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn qos_class_of_this_thread() -> u32 {
+    let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+    let mut priority = 0;
+    // SAFETY: both pointers are to live locals of the right types.
+    unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut priority) };
+    class as u32
 }
 
 /// Takes connections until the shutdown starts, each on a task of its
@@ -747,6 +963,8 @@ mod tests {
     use crate::server::tests::{shared_for, PANIC};
     use crate::server::Slot;
 
+    use super::{tuning_from, Qos, Tuning};
+
     /// A refused client that the server cannot linger on, and that keeps
     /// sending, does not hold the worker: the server reads off at most
     /// `MAX_DRAIN` bytes, as the thread server does (issue #117 N1).
@@ -792,7 +1010,7 @@ mod tests {
     fn a_panic_sends_0x7f_and_rolls_back(statement: &str) {
         let shared = shared_for(1);
         oakdb_sql::execute(&shared.db, "CREATE TABLE t (id INTEGER PRIMARY KEY)").unwrap();
-        let runtime = super::runtime(Some(1)).unwrap();
+        let runtime = super::runtime(Some(1), Tuning::default()).unwrap();
         let listener = runtime
             .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
             .unwrap();
@@ -838,5 +1056,136 @@ mod tests {
                 rows: vec![]
             }
         );
+    }
+
+    // ---- hidden tokio knobs for an experiment (issue #95, design 0037 Q5) ----
+
+    /// Reads the knobs from `pairs` as if they were the environment.
+    fn knobs(pairs: &[(&str, &str)]) -> Result<Tuning, String> {
+        tuning_from(|name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_string())
+        })
+    }
+
+    /// No knob set: tokio is built as it always was.
+    #[test]
+    fn no_knob_set_leaves_the_runtime_as_it_was() {
+        assert_eq!(knobs(&[]), Ok(Tuning::default()));
+        assert!(Tuning::default().is_default());
+        assert_eq!(Tuning::default().describe(), None);
+    }
+
+    /// Each knob is read from its own variable, and said in the log line.
+    #[test]
+    fn each_knob_is_read_from_its_variable() {
+        let tuning = knobs(&[
+            ("OAKDB_TOKIO_EVENT_INTERVAL", "7"),
+            ("OAKDB_TOKIO_GLOBAL_QUEUE_INTERVAL", "61"),
+            ("OAKDB_TOKIO_QOS", "user-interactive"),
+            ("OAKDB_TOKIO_TRACE", "1"),
+        ])
+        .unwrap();
+        assert_eq!(
+            tuning,
+            Tuning {
+                event_interval: Some(7),
+                global_queue_interval: Some(61),
+                qos: Some(Qos::UserInteractive),
+                trace: true,
+            }
+        );
+        let line = tuning.describe().unwrap();
+        assert!(
+            line.contains("event_interval=7")
+                && line.contains("global_queue_interval=61")
+                && line.contains("qos=user-interactive")
+                && line.contains("trace=1"),
+            "{line}"
+        );
+        for (name, qos) in [
+            ("user-initiated", Qos::UserInitiated),
+            ("utility", Qos::Utility),
+            ("background", Qos::Background),
+        ] {
+            assert_eq!(knobs(&[("OAKDB_TOKIO_QOS", name)]).unwrap().qos, Some(qos));
+        }
+    }
+
+    /// A value tokio would panic on, or that is not a number, is an error
+    /// that names the variable and the value.
+    #[test]
+    fn a_bad_value_is_an_error_naming_the_variable() {
+        for (var, bad) in [
+            ("OAKDB_TOKIO_EVENT_INTERVAL", "0"),
+            ("OAKDB_TOKIO_EVENT_INTERVAL", "-1"),
+            ("OAKDB_TOKIO_EVENT_INTERVAL", ""),
+            ("OAKDB_TOKIO_GLOBAL_QUEUE_INTERVAL", "0"),
+            ("OAKDB_TOKIO_GLOBAL_QUEUE_INTERVAL", "seven"),
+            ("OAKDB_TOKIO_QOS", "fast"),
+            ("OAKDB_TOKIO_TRACE", "yes"),
+        ] {
+            let err = knobs(&[(var, bad)]).unwrap_err();
+            assert!(
+                err.contains(var) && err.contains(&format!("{bad:?}")),
+                "{err}"
+            );
+        }
+    }
+
+    /// The runtime takes the interval knobs: tokio panics on 0, so a
+    /// runtime built with small values that still serves shows they got
+    /// through without breaking it.
+    #[test]
+    fn a_runtime_with_the_interval_knobs_runs_tasks() {
+        let runtime = super::runtime(
+            Some(2),
+            Tuning {
+                event_interval: Some(1),
+                global_queue_interval: Some(1),
+                qos: None,
+                trace: false,
+            },
+        )
+        .unwrap();
+        let sum = runtime.block_on(async {
+            let tasks: Vec<_> = (0..64u64).map(|i| tokio::spawn(async move { i })).collect();
+            let mut sum = 0;
+            for task in tasks {
+                sum += task.await.unwrap();
+            }
+            sum
+        });
+        assert_eq!(sum, 64 * 63 / 2);
+    }
+
+    /// On macOS the QoS knob reaches every worker thread; without it the
+    /// workers keep the class they would have had.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_qos_knob_reaches_the_worker_threads() {
+        fn worker_classes(tuning: Tuning) -> Vec<u32> {
+            let runtime = super::runtime(Some(2), tuning).unwrap();
+            runtime.block_on(async {
+                let tasks: Vec<_> = (0..16)
+                    .map(|_| tokio::spawn(async { super::qos_class_of_this_thread() }))
+                    .collect();
+                let mut classes = Vec::new();
+                for task in tasks {
+                    classes.push(task.await.unwrap());
+                }
+                classes
+            })
+        }
+        let interactive = libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE as u32;
+        let with = worker_classes(Tuning {
+            qos: Some(Qos::UserInteractive),
+            ..Tuning::default()
+        });
+        assert!(with.iter().all(|&c| c == interactive), "{with:?}");
+        let without = worker_classes(Tuning::default());
+        assert!(without.iter().all(|&c| c != interactive), "{without:?}");
     }
 }
