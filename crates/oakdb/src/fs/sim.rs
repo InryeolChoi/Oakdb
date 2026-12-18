@@ -225,7 +225,10 @@ pub enum GrownBytes {
     Stale(Stale),
 }
 
-/// Where old blocks come from, and in what unit.
+/// Where old blocks come from, and in what unit. Both fields are public,
+/// so a test builds one directly. [`SimFs::set_grown_bytes`] with another
+/// `Stale` while it is on replaces it: the next crash draws from the new
+/// one, and the blocks remembered so far stay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stale {
     pub grain: Grain,

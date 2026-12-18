@@ -11,7 +11,7 @@
 //! - F, G, H: the holes. A commit opening cut off comes back after a second
 //!   crash, another database's commit is replayed, and another database's
 //!   newer header makes opening fail. These tests assert what Oakdb does
-//!   today, so they pass; the fix (issue 28-13-1) turns them around.
+//!   today, so they pass; the fix (#140) turns them around.
 //!
 //! The old bytes come in sectors (the harsh grain, design 0039 Q5) unless
 //! a test says otherwise: a record starts on a block boundary only by
@@ -218,7 +218,7 @@ fn an_earlier_record_of_this_wal_in_a_later_place_is_refused() {
 ///
 /// Today: `k2` is back and `k3` is not. No commit answered, yet a commit
 /// opening said was never there is. Design 0039 Q1 counts this as
-/// breaking the promise; issue 28-13-1 is to refuse it.
+/// breaking the promise; #140 is to refuse it.
 #[test]
 fn a_commit_opening_cut_off_comes_back_after_a_second_crash_today() {
     // The first crash must lose the commit whole.
@@ -264,7 +264,7 @@ fn a_commit_opening_cut_off_comes_back_after_a_second_crash_today() {
 /// checks out in this one.
 ///
 /// Today: this database holds `x = from A`, which only the other one
-/// wrote. Issue 28-13-1 is to refuse it.
+/// wrote. #140 is to refuse it.
 #[test]
 fn another_new_databases_first_commit_is_replayed_today() {
     first(|seed| {
@@ -308,7 +308,7 @@ fn another_new_databases_first_commit_is_replayed_today() {
 /// The data is safe, but the database does not open. With whole blocks:
 /// the WAL was empty, so its first block is a new one.
 ///
-/// Today: opening fails. Issue 28-13-1 is to see a header of another
+/// Today: opening fails. #140 is to see a header of another
 /// database as no header.
 #[test]
 fn another_databases_newer_header_makes_opening_fail_today() {
