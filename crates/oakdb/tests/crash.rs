@@ -370,7 +370,7 @@ fn a_free_list_head_on_a_page_in_use_is_refused_without_panicking() {
 }
 
 /// A cut at the sync after a checkpoint wrote the WAL header, which
-/// landed its length alone: 20 bytes of zeros (issue #56). Opening takes
+/// landed its length alone: 36 bytes of zeros (issue #56). Opening takes
 /// them for no header and writes it again; refused as a damaged header
 /// before review P1 of PR #55 (mutant C16). Seed 109 did this until #59
 /// changed how many operations opening takes; 99 does it now.

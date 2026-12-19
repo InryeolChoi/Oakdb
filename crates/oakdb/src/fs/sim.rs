@@ -208,6 +208,11 @@ struct Disk {
     /// Every block written while [`GrownBytes::Stale`] is on: what an old
     /// block can bring back.
     blocks: Blocks,
+    /// Where [`Fs::random_u64`] is in its own SplitMix64 stream. Apart
+    /// from crash seeds, so a seed lands the same writes as before ids
+    /// were drawn; and the same on every new disk, so a test that plays a
+    /// case again on a new disk writes the same bytes.
+    random: u64,
 }
 
 /// What the part of a file past its end on the disk holds when a write
@@ -1120,6 +1125,16 @@ pub struct SimFile {
 
 impl Fs for SimFs {
     type File = SimFile;
+
+    /// The next number of the disk's own stream. Not an operation: it
+    /// changes nothing on the disk, so it does not move [`SimFs::ops`].
+    fn random_u64(&self) -> io::Result<u64> {
+        let mut disk = self.disk();
+        let mut rng = Rng(disk.random);
+        let n = rng.next();
+        disk.random = rng.0;
+        Ok(n)
+    }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         let mut disk = self.disk();

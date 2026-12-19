@@ -26,7 +26,7 @@ use oakdb_sql::{Output, Value};
 both_io! {
 
 /// The WAL after a checkpoint: its header alone.
-const EMPTY_WAL: u64 = 20;
+const EMPTY_WAL: u64 = 36;
 
 /// `oakdb serve` on `data`, with its port and everything it logs.
 struct Serving {

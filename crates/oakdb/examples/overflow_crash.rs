@@ -64,6 +64,10 @@ impl Fs for CrashFs {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         StdFs.rename(from, to)
     }
+
+    fn random_u64(&self) -> io::Result<u64> {
+        StdFs.random_u64()
+    }
 }
 
 impl FsFile for CrashFile {

@@ -59,6 +59,7 @@ fn write(file: &impl FsFile, wal: &mut Wal<impl FsFile>, tree: &Tree) -> Result<
         Slot {
             meta: tree.meta(),
             checkpoint: next,
+            db_id: wal.db_id(),
         },
     )?;
     wal.start(next)

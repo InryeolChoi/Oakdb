@@ -1,0 +1,7 @@
+$ crash_sim one 96462 stale
+seed 96462: 17 commits, 122 disk operations, power cut after 53, crash seed 17322085700224738164
+acknowledged commits: 8
+power cut in the checkpoint after commit 7, or not at all
+unsynced writes at the crash:
+  oakdb.wal page 0: length only, old bytes from byte 0: 0+36 from /other/oakdb.wal#inode3 byte 0 (op 155)
+verdict: Intact { cut_commit_landed: false }

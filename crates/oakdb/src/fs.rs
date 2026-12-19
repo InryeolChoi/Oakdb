@@ -36,6 +36,13 @@ pub trait Fs {
     /// neither. Open handles of `from` follow it. Durable once the
     /// directory is synced.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// A random number no one can guess, for the database id and the WAL
+    /// header's salt (design 0040 Q6). No default: a file system written
+    /// for tests that gave the same number twice would let a stale WAL
+    /// record check out again, so every implementation says where its
+    /// numbers come from.
+    fn random_u64(&self) -> io::Result<u64>;
 }
 
 /// An open file. Reads and writes use explicit offsets so the engine never
@@ -112,6 +119,11 @@ impl Fs for StdFs {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         std::fs::rename(from, to)
+    }
+
+    /// From the OS (`getentropy` on macOS, `getrandom` on Linux).
+    fn random_u64(&self) -> io::Result<u64> {
+        getrandom::u64().map_err(io::Error::other)
     }
 }
 

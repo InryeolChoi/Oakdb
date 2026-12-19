@@ -11,7 +11,7 @@ use oakdb::{Db, Error, CHECKPOINT_AFTER, DATA_FILE, WAL_FILE};
 
 const PAGE: u64 = 4096;
 /// Bytes of the WAL header: magic, checkpoint number, crc.
-const WAL_HEADER: u64 = 20;
+const WAL_HEADER: u64 = 36;
 /// Where a meta page keeps the checkpoint number.
 const CHECKPOINT_AT: u64 = 52;
 
@@ -298,7 +298,7 @@ fn a_torn_wal_header_after_emptying_opens() {
 #[test]
 fn a_wal_of_one_header_length_whose_header_is_wrong_opens() {
     // Review P1: writing the header can be cut so that the file's new
-    // length lands but its bytes do not, leaving 20 bytes of zeros. The
+    // length lands but its bytes do not, leaving 36 bytes of zeros. The
     // WAL was emptied and synced before, so nothing follows the header and
     // nothing is lost by writing it again.
     for damage in [[0u8; WAL_HEADER as usize], [0xAB; WAL_HEADER as usize]] {
@@ -313,11 +313,12 @@ fn a_wal_of_one_header_length_whose_header_is_wrong_opens() {
         let db =
             Db::open_with(fs.clone(), dir()).unwrap_or_else(|e| panic!("{:x?}: {e}", &damage[..2]));
         assert_holds(&db, &model, "after reopening");
-        assert_eq!(
-            contents(&fs, WAL_FILE),
-            header,
-            "the header is written again"
-        );
+        // Written again: the same magic, checkpoint and database id, with
+        // a new salt (design 0040 Q2).
+        let again = contents(&fs, WAL_FILE);
+        assert_eq!(again.len(), header.len());
+        assert_eq!(again[..24], header[..24], "the header is written again");
+        assert_ne!(again[24..32], header[24..32], "with a new salt");
     }
 }
 
@@ -476,7 +477,7 @@ fn wal_is_a_header_of_zeros(fs: &SimFs) -> bool {
 fn a_power_cut_while_the_wal_starts_again_keeps_every_commit() {
     // Issue #56. A checkpoint ends by emptying the WAL, syncing, writing
     // the header and syncing. The header is written past the end of the
-    // emptied file, so a crash can land its length alone: 20 bytes of
+    // emptied file, so a crash can land its length alone: 36 bytes of
     // zeros (review P1 of PR #55), which opening must take for no header.
     for before in [0, 2] {
         let ops = checkpoint_ops(|db| {

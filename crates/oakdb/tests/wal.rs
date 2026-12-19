@@ -198,7 +198,7 @@ fn a_power_cut_while_creating_leaves_a_database_that_opens() {
 const CUT_FILE: &str = "oakdb.wal.cut";
 
 /// The bytes a new WAL starts with: magic, checkpoint number, crc (#23).
-const HEADER_LEN: u64 = 20;
+const HEADER_LEN: u64 = 36;
 
 /// The bytes a new database's WAL takes: its header, then the first
 /// commit, one page record for its empty leaf and a commit record.

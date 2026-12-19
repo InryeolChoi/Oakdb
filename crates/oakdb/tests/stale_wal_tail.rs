@@ -8,10 +8,12 @@
 //!
 //! - A, B, C, D: zeros, random bytes, a record of an older WAL, and a copy
 //!   of an earlier record in a later place are refused by the crc chain.
-//! - F, G, H: the holes. A commit opening cut off comes back after a second
-//!   crash, another database's commit is replayed, and another database's
-//!   newer header makes opening fail. These tests assert what Oakdb does
-//!   today, so they pass; the fix (#140) turns them around.
+//! - F, G, H: the holes design 0039 found, closed by a database id and a
+//!   salt in the WAL header (#140, design 0040). A commit opening cut off
+//!   does not come back after a second crash, another database's commit
+//!   is not replayed, and another database's header alone in an emptied
+//!   WAL counts as no header.
+//! - A whole WAL of another database is refused (design 0040 Q4).
 //!
 //! The old bytes come in sectors (the harsh grain, design 0039 Q5) unless
 //! a test says otherwise: a record starts on a block boundary only by
@@ -166,12 +168,12 @@ fn a_record_of_an_older_wal_in_its_own_place_is_refused() {
             })
         },
     );
-    // The old bytes were the older WAL's records from byte 20 on.
-    assert_eq!(cut, older_record[20..20 + cut.len()]);
+    // The old bytes were the older WAL's records from byte 36 on.
+    assert_eq!(cut, older_record[36..36 + cut.len()]);
 }
 
-/// The header is 20 bytes, and the first commit (the creation) is 4146.
-const FIRST_RECORD: u64 = 20;
+/// The header is 36 bytes, and the first commit (the creation) is 4146.
+const FIRST_RECORD: u64 = 36;
 
 /// D: the first record of this very WAL again, in a later place: the
 /// chain there carries on from the commit before, not from the header.
@@ -214,13 +216,14 @@ fn an_earlier_record_of_this_wal_in_a_later_place_is_refused() {
 /// `k2`. The next commit, `k3 = new`, goes in the same place and is cut
 /// short too, and the WAL grows by its length with the lost commit's old
 /// blocks there. The lost commit was written in that place after the same
-/// records, so its crc checks out, and it comes back.
+/// records, but under the header of the opening before, whose salt was
+/// another: its crc does not check out (design 0040 Q2).
 ///
-/// Today: `k2` is back and `k3` is not. No commit answered, yet a commit
-/// opening said was never there is. Design 0039 Q1 counts this as
-/// breaking the promise; #140 is to refuse it.
+/// Before #140 `k2` came back: no commit answered, yet a commit opening
+/// said was never there was (design 0039 Q1 counts that as breaking the
+/// promise).
 #[test]
-fn a_commit_opening_cut_off_comes_back_after_a_second_crash_today() {
+fn a_commit_opening_cut_off_does_not_come_back_after_a_second_crash() {
     // The first crash must lose the commit whole.
     let boot_one = |fs: &SimFs| -> Range<u64> {
         fs.set_grown_bytes(sectors(StaleFrom::Zeros));
@@ -251,37 +254,35 @@ fn a_commit_opening_cut_off_comes_back_after_a_second_crash_today() {
         }
         let db = Db::open_with(fs.clone(), DIR).unwrap();
         assert_eq!(get(&db, "k1").as_deref(), Some("one"));
-        // Today's behaviour; the fix makes k2 absent.
-        assert_eq!(get(&db, "k2").as_deref(), Some("zombie"), "seed {seed}");
+        assert_eq!(get(&db, "k2"), None, "seed {seed}: the zombie came back");
         assert_eq!(get(&db, "k3"), None);
         Some(())
     });
 }
 
-/// G (design 0039 section 2-4). Every new database's WAL starts with the
-/// same 4166 bytes: the header of checkpoint 0 and the creation commit. So
-/// another new database's first commit, in the same place of an old block,
-/// checks out in this one.
-///
-/// Today: this database holds `x = from A`, which only the other one
-/// wrote. #140 is to refuse it.
+/// G (design 0039 section 2-4). Before #140 every new database's WAL
+/// started with the same 4166 bytes, the header of checkpoint 0 and the
+/// creation commit, so another new database's first commit, in the same
+/// place of an old block, checked out in this one. Now each database's
+/// header holds its own id (design 0040 Q1), and so does every crc after
+/// it.
 #[test]
-fn another_new_databases_first_commit_is_replayed_today() {
+fn another_new_databases_first_commit_is_not_replayed() {
     first(|seed| {
         let fs = SimFs::new();
         fs.set_grown_bytes(sectors(StaleFrom::Zeros));
         let other = Db::open_with(fs.clone(), OTHER).unwrap();
         put(&other, "x", "from A").unwrap();
         drop(other);
-        assert_eq!(
-            contents(&fs, &wal_of(OTHER))[..4166],
-            {
-                let db = Db::open_with(fs.clone(), DIR).unwrap();
-                drop(db);
-                contents(&fs, &wal_of(DIR))
-            }[..],
-            "two new databases begin with the same WAL"
-        );
+        let ours = {
+            let db = Db::open_with(fs.clone(), DIR).unwrap();
+            drop(db);
+            contents(&fs, &wal_of(DIR))
+        };
+        let theirs = contents(&fs, &wal_of(OTHER));
+        // The same magic and checkpoint, and from the id on, not the same.
+        assert_eq!(ours[..16], theirs[..16]);
+        assert_ne!(ours[16..24], theirs[16..24], "two databases drew one id");
         let db = Db::open_with(fs.clone(), DIR).unwrap();
         fs.set_grown_bytes(sectors(StaleFrom::Copy {
             path: wal_of(OTHER),
@@ -294,8 +295,11 @@ fn another_new_databases_first_commit_is_replayed_today() {
             return None;
         }
         let db = Db::open_with(fs.clone(), DIR).unwrap();
-        // Today's behaviour; the fix makes x absent.
-        assert_eq!(get(&db, "x").as_deref(), Some("from A"), "seed {seed}");
+        assert_eq!(
+            get(&db, "x"),
+            None,
+            "seed {seed}: the other database's commit"
+        );
         assert_eq!(get(&db, "y"), None);
         Some(())
     });
@@ -303,15 +307,16 @@ fn another_new_databases_first_commit_is_replayed_today() {
 
 /// H. A checkpoint empties the WAL, syncs, and writes the header of the
 /// next checkpoint; the power goes before that header is synced, and the
-/// 20 bytes hold another database's header of a later checkpoint. Its crc
-/// checks out, so opening believes it and finds no meta slot that new.
-/// The data is safe, but the database does not open. With whole blocks:
-/// the WAL was empty, so its first block is a new one.
+/// 36 bytes hold another database's header of a later checkpoint. Its crc
+/// checks out, but its id is not the one the meta slot holds, and nothing
+/// follows it: opening counts it as no header and starts the WAL again
+/// (design 0040 Q4). With whole blocks: the WAL was empty, so its first
+/// block is a new one.
 ///
-/// Today: opening fails. #140 is to see a header of another
-/// database as no header.
+/// Before #140 opening believed it, found no meta slot that new, and
+/// failed.
 #[test]
-fn another_databases_newer_header_makes_opening_fail_today() {
+fn another_databases_header_alone_counts_as_no_header() {
     // The other database's WAL follows checkpoint 2: the operation that
     // wrote that header.
     let other_header = |fs: &SimFs| -> Range<u64> {
@@ -353,15 +358,45 @@ fn another_databases_newer_header_makes_opening_fail_today() {
         if !stale_wal(&fs.crash(seed), DIR) {
             return None;
         }
-        // Today's behaviour; the fix opens it with k1.
-        let Err(err) = Db::open_with(fs.clone(), DIR) else {
-            panic!("seed {seed}: opening fails today");
-        };
-        assert!(
-            err.to_string()
-                .contains("WAL follows checkpoint 2, but the newest meta slot holds checkpoint 1"),
-            "seed {seed}: {err}"
-        );
+        let db = Db::open_with(fs.clone(), DIR)
+            .unwrap_or_else(|e| panic!("seed {seed}: opening failed: {e}"));
+        assert_eq!(get(&db, "k1").as_deref(), Some("one"), "seed {seed}");
+        assert_eq!(get(&db, "x"), None);
+        // And the WAL it started again takes commits.
+        put(&db, "k2", "two").unwrap();
+        drop(db);
+        let db = Db::open_with(fs.clone(), DIR).unwrap();
+        assert_eq!(get(&db, "k2").as_deref(), Some("two"));
         Some(())
     });
+}
+
+/// A WAL of another database with records in it is not something a power
+/// cut leaves: a person put it there. Opening refuses it rather than
+/// throw its commits away (design 0040 Q4), and changes nothing.
+#[test]
+fn a_whole_wal_of_another_database_is_refused() {
+    let fs = SimFs::new();
+    let db = Db::open_with(fs.clone(), DIR).unwrap();
+    put(&db, "k1", "one").unwrap();
+    // So the data file's meta slot holds this database's id.
+    db.checkpoint().unwrap();
+    drop(db);
+    let other = Db::open_with(fs.clone(), OTHER).unwrap();
+    put(&other, "x", "1").unwrap();
+    drop(other);
+    let theirs = contents(&fs, &wal_of(OTHER));
+    let wal = fs.open(&wal_of(DIR)).unwrap();
+    wal.write_all_at(&theirs, 0).unwrap();
+    wal.sync_data().unwrap();
+
+    let Err(err) = Db::open_with(fs.clone(), DIR) else {
+        panic!("another database's WAL was opened");
+    };
+    assert!(err.to_string().contains("another database"), "{err}");
+    assert_eq!(
+        contents(&fs, &wal_of(DIR)),
+        theirs,
+        "the refused WAL was changed"
+    );
 }
