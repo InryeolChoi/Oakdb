@@ -562,16 +562,53 @@ fn involuntary_context_switches_are_counted_apart() {
 fn the_schedulers_view_of_this_process_is_read() {
     // Other tests run in this process too, so the counts are checked
     // against getrusage's over the same stretch, not against the spin.
+    //
+    // Spin until 20 ms of CPU time have been counted, not for 20 ms of wall
+    // clock: on a busy runner the thread waits for a core for part of any
+    // stretch (issue #138: 12.4 ms of CPU and 24.7 ms waiting in 30 ms).
+    // The cap only stops a count that never grows from hanging the test.
+    const WANT_NS: u64 = 20_000_000;
+    const CAP: Duration = Duration::from_secs(5);
     let cpu_before = net::cpu_us();
     let before = net::SchedUsage::now().expect("read on macOS and Linux");
-    let spin = std::time::Instant::now();
-    while spin.elapsed() < Duration::from_millis(30) {
-        std::hint::spin_loop();
-    }
-    let after = net::SchedUsage::now().unwrap();
+    // This thread's own CPU time, read inside the stretch above: on macOS
+    // the process's can't have grown by less (see below for Linux). The loop below stops at 20 ms, so
+    // that bound alone can't catch a count in the wrong units (Mach ticks
+    // left unconverted are about 1/24 of the ns on Apple silicon).
+    let thread_before = thread_cpu_ns();
+    let started = std::time::Instant::now();
+    let (thread_after, after) = loop {
+        let slice = std::time::Instant::now();
+        while slice.elapsed() < Duration::from_millis(1) {
+            std::hint::spin_loop();
+        }
+        let thread_now = thread_cpu_ns();
+        let now = net::SchedUsage::now().unwrap();
+        if now.since(&before).cpu_ns >= WANT_NS {
+            break (thread_now, now);
+        }
+        assert!(
+            started.elapsed() < CAP,
+            "CPU time grew by less than {WANT_NS} ns in {CAP:?} of spinning: {:?}",
+            now.since(&before)
+        );
+    };
     let cpu_after = net::cpu_us();
     let grew = after.since(&before);
-    assert!(grew.cpu_ns >= 20_000_000, "{grew:?}");
+    assert!(grew.cpu_ns >= WANT_NS, "{grew:?}");
+    // Checked on macOS only. There proc_pid_rusage is the task's total and
+    // keeps the time of threads that have ended, and the Mach-tick units bug
+    // this guards against is macOS-only. On Linux SchedUsage sums
+    // /proc/self/task/*/schedstat, so another test's thread that ends inside
+    // the stretch drops all its CPU from the sum and `grew` can come out
+    // below this thread's own time (PR #141 re-review).
+    let spun = thread_after - thread_before;
+    if cfg!(target_os = "macos") {
+        assert!(
+            grew.cpu_ns >= spun,
+            "the process's CPU time grew by less than this thread's {spun} ns: {grew:?}"
+        );
+    }
     // Not more than getrusage says around it: the same clock, in ns.
     assert!(
         grew.cpu_ns / 1000 <= (cpu_after - cpu_before) + 1000,
@@ -588,6 +625,20 @@ fn the_schedulers_view_of_this_process_is_read() {
     } else {
         assert_eq!(after.pcore_cpu_ns, None);
     }
+}
+
+/// The calling thread's CPU time so far, in ns, from
+/// `CLOCK_THREAD_CPUTIME_ID` (macOS and Linux both have it).
+fn thread_cpu_ns() -> u64 {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes the timespec it is given; the clock
+    // id is valid on both OSes.
+    let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    assert_eq!(failed, 0, "{}", std::io::Error::last_os_error());
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
 }
 
 /// The load generator says how its requests split over the clients (the
