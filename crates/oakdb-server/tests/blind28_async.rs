@@ -936,7 +936,7 @@ fn cli_serve_io_async_speaks_and_shuts_down_cleanly() {
     // Restarted with the thread server: both rows are there, and the WAL is empty.
     let wal = dir.path().join(oakdb::WAL_FILE);
     if wal.exists() {
-        // "Empty" = no commit in it; a header (20 bytes, as the thread
+        // "Empty" = no commit in it; a header (36 bytes, as the thread
         // server leaves too) is allowed. A commit holds at least one page.
         assert!(
             std::fs::metadata(&wal).unwrap().len() < 4096,

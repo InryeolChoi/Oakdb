@@ -295,7 +295,11 @@ fn another_new_databases_first_commit_is_not_replayed() {
             return None;
         }
         let db = Db::open_with(fs.clone(), DIR).unwrap();
-        assert_eq!(get(&db, "x"), None, "seed {seed}: the other database's commit");
+        assert_eq!(
+            get(&db, "x"),
+            None,
+            "seed {seed}: the other database's commit"
+        );
         assert_eq!(get(&db, "y"), None);
         Some(())
     });
@@ -390,5 +394,9 @@ fn a_whole_wal_of_another_database_is_refused() {
         panic!("another database's WAL was opened");
     };
     assert!(err.to_string().contains("another database"), "{err}");
-    assert_eq!(contents(&fs, &wal_of(DIR)), theirs, "the refused WAL was changed");
+    assert_eq!(
+        contents(&fs, &wal_of(DIR)),
+        theirs,
+        "the refused WAL was changed"
+    );
 }

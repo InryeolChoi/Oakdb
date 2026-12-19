@@ -63,7 +63,7 @@ use crate::planted::PlantedBug;
 use crate::sync::{Mutex, MutexGuard};
 use crate::ticket::{Answer, CommitTicket};
 use crate::tree::{Cursor, Tree};
-use crate::wal::{self, Replayed, Tail, Wal, CUT_FILE, HEADER_LEN, WAL_FILE};
+use crate::wal::{self, Header, Replayed, Tail, Wal, CUT_FILE, HEADER_LEN, WAL_FILE};
 
 /// Name of the data file inside the database directory.
 pub const DATA_FILE: &str = "oakdb.data";
@@ -327,7 +327,7 @@ impl<F: Fs> Db<F> {
             _ => Error::from(e),
         })?;
         let bytes = read_all(&fs.open(&dir.join(WAL_FILE))?)?;
-        let replayed = wal::replay(&bytes)?;
+        let mut replayed = wal::replay(&bytes)?;
         // Everything is checked before anything is changed, so a database
         // that is refused is left as it was.
         let size = file.size()?;
@@ -335,8 +335,35 @@ impl<F: Fs> Db<F> {
             0 => Ok(None),
             _ => newest_slot(&file, size).map(Some),
         };
-        let (base, use_wal) = choose_base(slot, replayed.checkpoint, replayed.meta.is_some())?;
+        if let (Ok(Some(slot)), Some(header)) = (&slot, replayed.header) {
+            if header.db_id != slot.db_id {
+                // Another database's header. Alone, it is what a power
+                // cut leaves when a checkpoint's new header did not land
+                // and an old block of another file is there instead: the
+                // WAL was emptied and synced first, so it holds nothing.
+                // With records after it, a person put it here; its
+                // commits are not this database's to drop (design 0040
+                // Q4).
+                if bytes.len() as u64 != HEADER_LEN {
+                    return Err(Error::Corrupt("WAL belongs to another database".into()));
+                }
+                replayed = wal::replay(&[])?;
+            }
+        }
+        let wal_header = replayed.header;
+        let (base, use_wal) = choose_base(
+            slot,
+            wal_header.map(|header| header.checkpoint),
+            replayed.meta.is_some(),
+        )?;
         let checkpoint = base.map_or(0, |slot| slot.checkpoint);
+        // The database's id: the data file's, or before the first
+        // checkpoint the WAL's, or for a new database a new one.
+        let db_id = match (base, wal_header) {
+            (Some(slot), _) => slot.db_id,
+            (None, Some(header)) => header.db_id,
+            (None, None) => fs.random_u64()?,
+        };
         if let Some(slot) = base {
             if u128::from(size) < pages_len(slot.meta.page_count) {
                 return Err(Error::Corrupt(
@@ -344,8 +371,9 @@ impl<F: Fs> Db<F> {
                 ));
             }
         }
+        let wal_checkpoint = wal_header.map(|header| header.checkpoint);
         let Replayed {
-            checkpoint: wal_checkpoint,
+            header: _,
             pages,
             meta,
             tail,
@@ -388,7 +416,13 @@ impl<F: Fs> Db<F> {
                 checkpoint::write_slot(&file, slot)?;
             }
         }
-        let header = wal::encode_header(checkpoint).0;
+        // A new salt, so no record written under an earlier header of
+        // this database checks out after the new one (design 0040 Q2).
+        let header = Header {
+            checkpoint,
+            db_id,
+            salt: fs.random_u64()?,
+        };
         let (kept, tail, in_wal) = match use_wal {
             UseWal::Replay => {
                 let end = usize::try_from(tail.end).expect("the tail is inside what was read");
@@ -403,14 +437,20 @@ impl<F: Fs> Db<F> {
                     kept.sync_data()?;
                     fs.sync_dir(dir)?;
                 }
-                (whole, tail, in_wal)
+                // The commits it keeps, under the new header.
+                let (kept, crc) = wal::rechain(header, &whole[HEADER_LEN as usize..]);
+                (kept, Tail { end: tail.end, crc }, in_wal)
             }
-            UseWal::Restart => (&header[..], Tail::after_header(checkpoint), BTreeSet::new()),
+            UseWal::Restart => (
+                header.encode().0.to_vec(),
+                Tail::after_header(header),
+                BTreeSet::new(),
+            ),
         };
         // This also syncs the directory, so the data file, if this open
         // made it, is there to stay.
-        let wal_file = wal::write_new(&fs, dir, kept)?;
-        let mut wal = Wal::new(wal_file, tail, checkpoint, in_wal);
+        let wal_file = wal::write_new(&fs, dir, &kept)?;
+        let mut wal = Wal::new(wal_file, tail, header, in_wal);
         let tree = match tree {
             Some(tree) => tree,
             // A new database, whose creation is the first commit.
@@ -1574,6 +1614,7 @@ mod tests {
                 free_count: 0,
             },
             checkpoint: 1,
+            db_id: 0,
         };
         let mut bytes = encode_for_page_size(&slot, 8192);
         bytes.resize(3 * 8192, 0);
@@ -1599,6 +1640,7 @@ mod tests {
                 free_count: 0,
             },
             checkpoint,
+            db_id: 0,
         }
     }
 

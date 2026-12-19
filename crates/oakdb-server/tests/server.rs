@@ -619,6 +619,10 @@ impl Fs for PanickingFs {
     fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         self.inner.rename(from, to)
     }
+
+    fn random_u64(&self) -> std::io::Result<u64> {
+        self.inner.random_u64()
+    }
 }
 
 impl FsFile for PanickingFile {

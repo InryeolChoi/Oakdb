@@ -254,6 +254,10 @@ impl Fs for RecordingFs {
             .push(Call::Rename(from.into(), to.into()));
         StdFs.rename(from, to)
     }
+
+    fn random_u64(&self) -> io::Result<u64> {
+        StdFs.random_u64()
+    }
 }
 
 #[test]

@@ -472,6 +472,7 @@ version = "0.1.0"
 dependencies = [
  "crc32c",
  "criterion",
+ "getrandom",
  "libc",
  "loom",
  "oakdb-history",

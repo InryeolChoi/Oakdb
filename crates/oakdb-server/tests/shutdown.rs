@@ -142,7 +142,7 @@ fn ids_after(fs: &SimFs) -> Vec<i64> {
     }
 }
 
-/// The WAL's length: its header alone (20 bytes) after a checkpoint.
+/// The WAL's length: its header alone (36 bytes) after a checkpoint.
 fn wal_len(fs: &SimFs) -> u64 {
     fs.open(&Path::new("/oak").join(WAL_FILE))
         .unwrap()
@@ -186,7 +186,7 @@ fn an_idle_connection_gets_0x49_unasked_and_the_server_checkpoints_and_closes() 
     assert_eq!(report.closed, 2);
     assert_eq!(report.rolled_back, 0);
     assert_eq!(report.busy, 0);
-    assert_eq!(wal_len(&fs), 20, "the final checkpoint emptied the WAL");
+    assert_eq!(wal_len(&fs), 36, "the final checkpoint emptied the WAL");
     assert_eq!(ids_after(&fs), vec![1]);
 }
 
