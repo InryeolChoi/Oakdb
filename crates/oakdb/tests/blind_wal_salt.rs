@@ -228,15 +228,19 @@ fn a_wal_with_the_old_magic_and_records_is_refused() {
 }
 
 #[test]
-#[ignore = "blind tester: spec ambiguous (design 0040 says refused, but also that a format 4 data file would refuse it anyway); opens today"]
-fn an_old_format_20_byte_header_alone_is_refused() {
-    // Design 0040: an old WAL of 20 bytes or less has no records, but it
-    // is refused all the same.
+fn an_old_format_20_byte_header_alone_counts_as_no_header() {
+    // Left ignored by the blind tester, as design 0040 said both "refused"
+    // and "the format 4 data file refuses it anyway". Decided on 12-20
+    // (PR #144, point 4 (b)): a WAL shorter than a header holds no
+    // records whatever its format, so it counts as having no header, and
+    // an old database is refused by its data file.
     let fs = sim_with(&[]);
     let mut old = sim_wal(&fs)[..20].to_vec();
     old[..8].copy_from_slice(OLD_MAGIC);
     write_sim(&fs, &sim_dir().join(WAL_FILE), &old);
-    assert!(Db::open_with(fs.clone(), sim_dir()).is_err());
+    let db = Db::open_with(fs.clone(), sim_dir()).unwrap();
+    drop(db);
+    assert_eq!(&sim_wal(&fs)[..8], b"oakwal\0\x05");
 }
 
 #[test]

@@ -174,6 +174,11 @@ pub(crate) struct Wal<F: FsFile> {
     tail: Tail,
     /// The header the WAL starts with.
     header: Header,
+    /// The salt opening drew, and how many times the WAL was started
+    /// again since: what the next checkpoint's salt is worked out from
+    /// ([`checkpoint_salt`]).
+    opening_salt: u64,
+    starts: u64,
     /// Every page a commit in the WAL holds an image of: the pages the
     /// next checkpoint moves to the data file.
     pages: BTreeSet<u64>,
@@ -187,6 +192,8 @@ impl<F: FsFile> Wal<F> {
             file,
             tail,
             header,
+            opening_salt: header.salt,
+            starts: 0,
             pages,
         }
     }
@@ -199,18 +206,20 @@ impl<F: FsFile> Wal<F> {
     /// empty while the disk does not cannot happen here: the engine stops
     /// at a failed sync, and opening writes a new WAL file (design 0014).
     ///
-    /// The new header has a new salt (design 0040 Q2), the next of a
-    /// stream seeded by the salt opening drew: the commit thread holds no
-    /// file system to draw from, and a salt only has to differ from this
-    /// database's others, which an unguessable seed sees to.
+    /// The new header has a new salt (design 0040 Q2), worked out from the
+    /// salt opening drew and how many starts came before: the commit
+    /// thread holds no file system to draw from, and a salt only has to
+    /// differ from this database's others. Opening's salt is unguessable,
+    /// and no two starts of one opening give the same salt.
     pub(crate) fn start(&mut self, checkpoint: u64) -> Result<()> {
         if self.file.size()? > 0 {
             self.file.set_len(0)?;
             self.file.sync_data()?;
         }
+        self.starts += 1;
         let header = Header {
             checkpoint,
-            salt: next_salt(self.header.salt),
+            salt: checkpoint_salt(self.opening_salt, self.starts),
             ..self.header
         };
         self.file.write_all_at(&header.encode().0, 0)?;
@@ -320,10 +329,14 @@ fn seal(out: &mut Vec<u8>, start: usize, prev: u32) -> u32 {
     crc
 }
 
-/// The salt after `salt`: SplitMix64, whose steps never repeat within
-/// 2^64 of them.
-fn next_salt(salt: u64) -> u64 {
-    let mut z = salt.wrapping_add(0x9E37_79B9_7F4A_7C15);
+/// The salt of the `start`th start of the WAL since the opening that
+/// drew `opening_salt`: output `start` of SplitMix64 seeded with it. The
+/// state is the seed plus `start` times an odd constant, so it differs for
+/// every `start` below 2^64, and the mixing after it is one to one: no two
+/// starts of one opening share a salt.
+fn checkpoint_salt(opening_salt: u64, start: u64) -> u64 {
+    const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut z = opening_salt.wrapping_add(start.wrapping_mul(GAMMA));
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
@@ -701,8 +714,11 @@ mod tests {
     }
 
     #[test]
-    fn a_new_header_holds_the_next_salt() {
-        assert_ne!(next_salt(0x5A), 0x5A);
-        assert_ne!(next_salt(next_salt(0x5A)), next_salt(0x5A));
+    fn each_start_of_one_opening_has_its_own_salt() {
+        let salts: BTreeSet<u64> = (1..=10_000).map(|n| checkpoint_salt(0x5A, n)).collect();
+        assert_eq!(salts.len(), 10_000);
+        // SplitMix64's published first output for seed 1234567, as fs/sim.rs
+        // checks too: this is the same generator.
+        assert_eq!(checkpoint_salt(1234567, 1), 6457827717110365317);
     }
 }
