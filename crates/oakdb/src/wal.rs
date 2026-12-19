@@ -20,9 +20,23 @@
 //! before it, or of the header for the first. A record only checks out in
 //! the place it was written, after the records it was written after and
 //! under the header of the same checkpoint, so a stale record left behind
-//! a shorter one or from an older WAL never joins the chain. Replay stops
-//! at the first record that does not check out, and page records count
-//! only once a commit record follows them.
+//! a shorter one or from an older WAL of this database does not join the
+//! chain. Replay stops at the first record that does not check out, and
+//! page records count only once a commit record follows them.
+//!
+//! Known exceptions (design 0039, experiment 0031; issue #140 is to close
+//! them). The chain proves a record was written in this place after these
+//! bytes, not that it belongs here now. A file system that lands a grown
+//! length before the bytes (ext4 `data=writeback`) can show old blocks
+//! past the synced end, and two kinds of them check out:
+//! - a commit opening cut off, written in the same place after the same
+//!   records: when the next commit there is cut short, it comes back;
+//! - another database's records under a header of the same checkpoint
+//!   number: every new database's WAL begins with the same bytes, so
+//!   another's first commit checks out here. Another's header of a later
+//!   checkpoint in a WAL emptied by a checkpoint makes opening fail.
+//!
+//! `tests/stale_wal_tail.rs` asserts what happens today in each case.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

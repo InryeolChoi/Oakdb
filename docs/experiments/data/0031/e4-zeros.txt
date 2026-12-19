@@ -1,0 +1,13 @@
+$ crash_sim twice 0 20000
+twice seeds 0..20000, KeepsOld, Zeros
+after the first power cut:
+  intact                                      20000
+  of which the cut commit was not there: 13317
+seeds where a write landed old bytes past the end: 0
+after the second power cut:
+  intact                                      20000   first: seed 0
+seeds where a write landed old bytes past the end: 0
+seeds that lost an acknowledged commit, under any verdict: 0
+real 13.24
+user 9.71
+sys 3.76

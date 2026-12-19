@@ -9,11 +9,15 @@ Run from the repository root:
     python3 docs/experiments/scripts/mutants.py checkpoint  # experiment 0010
     python3 docs/experiments/scripts/mutants.py failure  # experiment 0011
     python3 docs/experiments/scripts/mutants.py cache    # experiment 0013
+    python3 docs/experiments/scripts/mutants.py stale    # experiment 0031
+    python3 docs/experiments/scripts/mutants.py check [mode...]  # patterns match once
 
 A bug is one replacement, or a list of them for a bug that spans places.
 
 Each bug is a text replacement in one source file. The file is restored
-after every run, even if a run fails.
+after every run, even if a run fails. A pattern without an exact match is
+matched ignoring whitespace, so rustfmt reflowing a line does not break it,
+but each must still match exactly once.
 """
 import re
 import subprocess
@@ -174,12 +178,45 @@ CACHE_BUGS = [
 ]
 CACHE_TESTS = CHECKPOINT_TESTS + ["--test", "fs_contract", "--test", "single_page"]
 
+# Old blocks past the end of a grown WAL (design 0039, experiment 0031):
+# two engine bugs the crc chain must not have (E5), and SimFs bugs of the
+# old-block model.
+STALE_BUGS = [
+    ("T1 crc not chained (design 0039 E5 1)", WAL, [("let crc = crc32c::crc32c_append(prev, &out[start..]);", "let crc = crc32c::crc32c_append(START, &out[start..]); let _ = prev;"),
+                                                     ("crc = crc32c::crc32c_append(crc, body);", "crc = crc32c::crc32c_append(START, body);")]),
+    ("T2 header crc without the checkpoint number (design 0039 E5 2)", WAL, "let crc = crc32c::crc32c_append(START, &header[..HEADER_BODY]);", "let crc = crc32c::crc32c_append(START, &header[..CHECKPOINT_AT]);"),
+    ("V1 SimFs: old bytes never land", SIM, "                if !pieces.is_empty() {", "                if false && !pieces.is_empty() {"),
+    ("V2 SimFs: whole blocks start at the end, not after its block", SIM, "Grain::Block => from.div_ceil(BLOCK) * BLOCK,", "Grain::Block => from,"),
+    ("V3 SimFs: old bytes from the start of their block, not their place in it", SIM, "let start = (offset % BLOCK) as usize;", "let start = 0;"),
+    ("V4 SimFs: a copy ignores its range of operations", SIM, "ops.contains(&v.op) && self.blocks.eligible(v, self.inode)", "self.blocks.eligible(v, self.inode)"),
+    ("V5 SimFs: the very write's own bytes come back as old bytes", SIM, "version.inode != inode || self.synced_at", "true || self.synced_at"),
+    ("V6 SimFs: blocks written are not remembered", SIM, "            disk.blocks.remember(path, self.inode, op, &file.now, at);", "            let _ = (path, op, &file.now, at);"),
+    ("V7 SimFs: old blocks drawn before the landing is", SIM, "            let mut landing = Landing::roll(rng, zeros_from);\n            if let", "            let _ = rng.next();\n            let mut landing = Landing::roll(rng, zeros_from);\n            if let"),
+    ("V8 SimFs: a shift is ignored", SIM, "let Some(index) = index.checked_add_signed(*shift) else {", "let Some(index) = index.checked_add_signed(0 * *shift) else {"),
+]
+STALE_TESTS = ["--test", "stale_wal_tail", "--test", "sim_fs", "--test", "crash"]
+
 REAL_DISK = [a for t in ["single_page", "delete_and_overwrite", "split", "multi_level", "scan", "overflow", "checksum"] for a in ("--test", t)]
+
+
+def plant(name, text, old, new):
+    """Replaces the one place `old` occurs.
+
+    An exact match comes first, because indentation can tell two places
+    apart. Without one, whitespace is ignored, so a line rustfmt reflowed
+    still matches. Either way the pattern must match exactly once.
+    """
+    if text.count(old) == 1:
+        return text.replace(old, new)
+    pattern = r"\s*".join(re.escape(c) for c in old if not c.isspace())
+    found = list(re.finditer(pattern, text))
+    assert len(found) == 1, f"{name}: pattern found {len(found)} times, not exactly once"
+    return text[: found[0].start()] + new + text[found[0].end():]
 
 
 def run(args):
     # Every test binary runs, so the list names every test that caught it.
-    r = subprocess.run(["cargo", "test", "-q", "--no-fail-fast"] + args, capture_output=True, text=True)
+    r = subprocess.run(["cargo", "test", "-q", "-j", "2", "--no-fail-fast"] + args, capture_output=True, text=True)
     out = r.stdout + r.stderr
     failed = sorted({l.strip() for l in out.splitlines() if l.startswith("    ") and re.fullmatch(r"[a-z_:]+", l.strip())})
     return ("caught" if r.returncode else "missed") + (f" {failed}" if failed else "")
@@ -193,8 +230,7 @@ def engine(bugs, tests, label):
             pairs = change[0] if len(change) == 1 else [tuple(change)]
             text = originals[path]
             for old, new in pairs:
-                assert text.count(old) == 1, f"{name}: pattern not found exactly once"
-                text = text.replace(old, new)
+                text = plant(name, text, old, new)
             open(path, "w").write(text)
             print(name)
             print(f"  {label}:", run(tests))
@@ -204,14 +240,45 @@ def engine(bugs, tests, label):
             open(path, "w").write(text)
 
 
+def check(names):
+    """Plants every bug of the named modes (all by default) in memory,
+    without running tests, and lists those whose patterns no longer match."""
+    texts = {path: open(path).read() for path in (DB, WAL, CKPT, SIM)}
+    modes = {"sim": (SIM, SIM_BUGS), "engine": (DB, ENGINE_BUGS), "wal": (None, WAL_BUGS),
+             "checkpoint": (None, CHECKPOINT_BUGS), "failure": (None, FAILURE_BUGS),
+             "cache": (None, CACHE_BUGS), "stale": (None, STALE_BUGS)}
+    broken = 0
+    for mode in names or modes:
+        path, bugs = modes[mode]
+        bad = []
+        for name, *rest in bugs:
+            where, change = (path, rest) if path else (rest[0], rest[1:])
+            pairs = change[0] if len(change) == 1 else [tuple(change)]
+            text = texts[where]
+            try:
+                for old, new in pairs:
+                    text = plant(name, text, old, new)
+            except AssertionError as e:
+                bad.append(str(e))
+        print(f"{mode}: {len(bugs) - len(bad)} of {len(bugs)} bugs match exactly once")
+        for line in bad:
+            print("  " + line)
+        broken += len(bad)
+    sys.exit(1 if broken else 0)
+
+
 def main():
     which = sys.argv[1] if len(sys.argv) > 1 else "sim"
+    if which == "check":
+        return check(sys.argv[2:])
     if which == "wal":
         return engine(WAL_BUGS, WAL_TESTS, "WAL, crash and sim tests")
     if which == "checkpoint":
         return engine(CHECKPOINT_BUGS, CHECKPOINT_TESTS, "checkpoint, WAL, crash and sim tests")
     if which == "cache":
         return engine(CACHE_BUGS, CACHE_TESTS, "disk failure, checkpoint, WAL, crash and sim tests")
+    if which == "stale":
+        return engine(STALE_BUGS, STALE_TESTS, "stale tail, sim and crash tests")
     if which == "failure":
         return engine(FAILURE_BUGS, FAILURE_TESTS, "disk failure, checkpoint, WAL, crash and sim tests")
     path, bugs = (SIM, SIM_BUGS) if which == "sim" else (DB, ENGINE_BUGS)
@@ -221,8 +288,7 @@ def main():
             pairs = change[0] if len(change) == 1 else [tuple(change)]
             text = original
             for old, new in pairs:
-                assert text.count(old) == 1, f"{name}: pattern not found exactly once"
-                text = text.replace(old, new)
+                text = plant(name, text, old, new)
             open(path, "w").write(text)
             print(name)
             if which == "sim":

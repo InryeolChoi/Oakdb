@@ -4,7 +4,11 @@
 #[path = "../examples/crash_sim/harness.rs"]
 mod harness;
 
-use harness::{judge, run, Case, Model, Verdict, Workload};
+use harness::{
+    judge, judge_with, run, run_twice, run_with, Case, Faults, Model, TwiceCase, Verdict, Workload,
+    Written,
+};
+use oakdb::fs::sim::Grain;
 
 fn model(entries: &[(u32, &[u8])]) -> Model {
     entries.iter().map(|&(k, v)| (k, v.to_vec())).collect()
@@ -63,6 +67,151 @@ fn judge_names_each_way_of_breaking() {
         judge(&model(&[(2, b"?"), (3, b"c")]), &acked, Some(&cut)),
         Verdict::LostAcknowledged(vec![1])
     );
+}
+
+fn written(models: &[&Model]) -> Written {
+    models
+        .iter()
+        .flat_map(|m| m.iter().map(|(k, v)| (*k, v.clone())))
+        .collect()
+}
+
+#[test]
+fn judge_names_data_this_database_never_wrote_foreign() {
+    // Design 0039 G: another database's commit replayed here.
+    let acked = model(&[(1, b"a")]);
+    let cut = model(&[(1, b"a"), (2, b"b")]);
+    let written = written(&[&acked, &cut]);
+    assert_eq!(
+        judge_with(
+            &model(&[(1, b"a"), (7, b"z")]),
+            &acked,
+            Some(&cut),
+            &written,
+            None
+        ),
+        Verdict::Foreign(vec![7])
+    );
+    // A value this database wrote, under a key it did not write it to.
+    assert_eq!(
+        judge_with(&model(&[(1, b"b")]), &acked, Some(&cut), &written, None),
+        Verdict::Foreign(vec![1])
+    );
+    // What it did write is judged as before.
+    assert_eq!(
+        judge_with(&model(&[]), &acked, Some(&cut), &written, None),
+        Verdict::LostAcknowledged(vec![1])
+    );
+    assert_eq!(
+        judge_with(&cut, &acked, Some(&cut), &written, None),
+        Verdict::Intact {
+            cut_commit_landed: true
+        }
+    );
+}
+
+#[test]
+fn judge_names_a_commit_opening_cut_off_coming_back_resurrected() {
+    // Design 0039 F: the first crash's cut commit wrote 2 = b and was not
+    // there after it; after the second crash it is.
+    let acked = model(&[(1, b"a")]);
+    let zombie = model(&[(1, b"a"), (2, b"b")]);
+    let cut = model(&[(1, b"a"), (3, b"c")]);
+    let written = written(&[&acked, &zombie, &cut]);
+    assert_eq!(
+        judge_with(&zombie, &acked, Some(&cut), &written, Some(&zombie)),
+        Verdict::Resurrected(vec![2])
+    );
+    // Without a zombie to compare with, it is a lost acknowledged commit.
+    assert_eq!(
+        judge_with(&zombie, &acked, Some(&cut), &written, None),
+        Verdict::LostAcknowledged(vec![2])
+    );
+    // A key the zombie does not explain is judged as before.
+    assert_eq!(
+        judge_with(
+            &model(&[(2, b"b")]),
+            &acked,
+            Some(&cut),
+            &written,
+            Some(&zombie)
+        ),
+        Verdict::LostAcknowledged(vec![1, 2])
+    );
+}
+
+#[test]
+fn faults_that_change_nothing_give_the_runs_they_gave_before() {
+    // Old blocks past the end only show where a write lands its length
+    // alone, and the other database is not there: the same run.
+    for seed in 0..20 {
+        let case = Case::from_seed(seed);
+        let before = run(&case.workload, case.cut_after, case.crash_seed);
+        let zeros = run_with(
+            &case.workload,
+            case.cut_after,
+            case.crash_seed,
+            &Faults::default(),
+        );
+        assert_eq!(before, zeros, "seed {seed}");
+    }
+}
+
+#[test]
+fn with_old_blocks_and_another_database_a_run_without_a_cut_keeps_everything() {
+    for grain in [Grain::Block, Grain::Sector] {
+        for seed in 0..10 {
+            let workload = Workload::generate(seed);
+            let total = workload.total_ops();
+            let run = run_with(&workload, total, seed, &Faults::stale(grain));
+            assert_eq!(run.acked_commits, workload.commits.len(), "seed {seed}");
+            assert!(run.verdict.is_intact(), "seed {seed}: {:?}", run.verdict);
+        }
+    }
+}
+
+#[test]
+fn a_twice_case_cuts_a_commit_then_the_first_commit_after_reopening() {
+    for seed in 0..20 {
+        let case = TwiceCase::from_seed(seed);
+        assert_eq!(case, TwiceCase::from_seed(seed));
+        for grain in [Grain::Block, Grain::Sector] {
+            let twice = case.run(&Faults::stale(grain));
+            assert_eq!(twice, case.run(&Faults::stale(grain)), "seed {seed}");
+            let first = &twice.first;
+            assert!(
+                first.cut_commit.is_some(),
+                "seed {seed}: the first cut is in a commit"
+            );
+            if let Some(second) = &twice.second {
+                assert_eq!(second.acked_commits, 0, "seed {seed}");
+                assert_eq!(second.cut_commit, Some(0), "seed {seed}");
+            } else {
+                assert!(!first.verdict.is_intact(), "seed {seed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn without_old_blocks_two_crashes_keep_the_promise() {
+    // The zombie needs old blocks; with zeros, never.
+    for seed in 0..50 {
+        let case = TwiceCase::from_seed(seed);
+        let twice = case.run(&Faults::default());
+        assert!(
+            twice.first.verdict.is_intact(),
+            "seed {seed}: {:?}",
+            twice.first.verdict
+        );
+        let second = twice.second.expect("the first run kept the promise");
+        assert!(
+            second.verdict.is_intact(),
+            "seed {seed}: {:?}",
+            second.verdict
+        );
+    }
+    let _ = run_twice;
 }
 
 #[test]

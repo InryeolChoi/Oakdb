@@ -1,0 +1,17 @@
+$ crash_sim sweep 0 100000 harsh
+seeds 0..100000, KeepsOld, Stale(Stale { grain: Sector, from: Mixed })
+  intact                                      99999   shortest: seed 112 (cut after 0)
+  open failed (cut in a checkpoint)               1   shortest: seed 98318 (cut after 32)
+errors on reopening:
+       1  data file is corrupt: WAL follows checkpoint , but the newest meta slot holds checkpoint 
+seeds where a write landed its length alone: 12805
+seeds that lost an acknowledged commit, under any verdict: 0
+seeds where a write landed old bytes past the end: 12805
+  pieces from other database                  69775
+  pieces from other file of this database     28961
+  pieces from random                          32673
+  pieces from same path                       33156
+  pieces from zeros                           32836
+real 91.85
+user 66.90
+sys 24.28

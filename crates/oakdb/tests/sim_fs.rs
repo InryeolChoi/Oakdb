@@ -9,12 +9,17 @@
 //!
 //! The disk can also garble the sectors a torn write did not land, and
 //! renames land in order once their directory is synced (design 0014).
+//!
+//! And what grew past the end of a file may hold old blocks instead of
+//! zeros: blocks some file held before, as ext4 in writeback mode can
+//! leave (design 0039).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use oakdb::fs::sim::{
-    FailedSync, Landing, LengthFate, RenameFate, SimFs, TornSector, WriteFate, SECTOR,
+    FailedSync, Grain, GrownBytes, Landing, LengthFate, RenameFate, SimFs, Stale, StaleFrom,
+    StalePiece, StaleSource, TornSector, WriteFate, BLOCK, SECTOR,
 };
 use oakdb::fs::{Fs, FsFile};
 use oakdb::{Db, DATA_FILE};
@@ -982,4 +987,393 @@ fn a_failed_rename_changes_nothing() {
     assert!(fs.rename(&dir().join("a"), &dir().join("b")).is_err());
     assert_eq!(contents(&fs, &dir().join("a")), b"new");
     assert_eq!(contents(&fs, &dir().join("b")), b"old");
+}
+
+// Old blocks past the end (design 0039).
+
+/// A disk whose file at `path` held `old` at offset 0, written and cut
+/// off again, so its blocks are old blocks of this path; then `held`
+/// bytes of 1s, synced; then `grow` bytes of 2s written right after them
+/// without a sync. Grown bytes come out as `grown` says, given the
+/// operations that wrote `old` (for a [`StaleFrom::Copy`] of them alone).
+/// Returns the file after a crash with `seed`, and what became of the
+/// write of 2s.
+fn grown(
+    grown: impl Fn(std::ops::Range<u64>) -> GrownBytes,
+    old: &[u8],
+    held: usize,
+    grow: usize,
+    seed: u64,
+) -> (Vec<u8>, Landing) {
+    let (fs, path) = disk();
+    // On from the start, so the disk remembers every block written.
+    fs.set_grown_bytes(grown(0..0));
+    let file = fs.open(&path).unwrap();
+    let before = fs.ops();
+    file.write_all_at(old, 0).unwrap();
+    fs.set_grown_bytes(grown(before + 1..fs.ops() + 1));
+    file.set_len(0).unwrap();
+    file.write_all_at(&vec![1; held], 0).unwrap();
+    file.sync_data().unwrap();
+    file.write_all_at(&vec![2; grow], held as u64).unwrap();
+    drop(file);
+    let report = fs.crash(seed);
+    let [WriteFate { landing, .. }] = report.writes.as_slice() else {
+        panic!("seed {seed}: one unsynced write expected");
+    };
+    (contents(&fs, &path), landing.clone())
+}
+
+/// A [`grown`] knob that does not look at the operations.
+fn fixed(grown: GrownBytes) -> impl Fn(std::ops::Range<u64>) -> GrownBytes {
+    move |_| grown.clone()
+}
+
+/// A [`grown`] knob that copies the old blocks of `data`, shifted by
+/// `shift` grains.
+fn old_of_data(grain: Grain, shift: i64) -> impl Fn(std::ops::Range<u64>) -> GrownBytes {
+    move |ops| {
+        stale(
+            grain,
+            StaleFrom::Copy {
+                path: dir().join("data"),
+                shift,
+                ops,
+            },
+        )
+    }
+}
+
+fn stale(grain: Grain, from: StaleFrom) -> GrownBytes {
+    GrownBytes::Stale(Stale { grain, from })
+}
+
+/// The pieces of a stale landing, or `None` for any other landing.
+fn pieces(landing: &Landing) -> Option<(u64, &[StalePiece])> {
+    match landing {
+        Landing::Stale { zeros_from, pieces } => Some((*zeros_from, pieces)),
+        _ => None,
+    }
+}
+
+#[test]
+fn grown_bytes_are_zeros_unless_asked_and_a_seed_gives_the_disk_it_gave_before() {
+    // The knob is off by default, and turning it on changes nothing but
+    // the writes that land their length alone (design 0039 Q8).
+    let old = vec![9; 3 * PAGE];
+    let mut stale_seen = 0;
+    for seed in 0..SEEDS {
+        let default = grown(fixed(GrownBytes::default()), &old, 100, 2 * PAGE, seed);
+        let zeros = grown(fixed(GrownBytes::Zeros), &old, 100, 2 * PAGE, seed);
+        assert_eq!(default, zeros, "seed {seed}");
+        let on = grown(
+            fixed(stale(Grain::Sector, StaleFrom::Mixed)),
+            &old,
+            100,
+            2 * PAGE,
+            seed,
+        );
+        match (&default.1, &on.1) {
+            (
+                Landing::LengthOnly { zeros_from },
+                Landing::Stale {
+                    zeros_from: from, ..
+                },
+            ) => {
+                assert_eq!(zeros_from, from, "seed {seed}");
+                assert_eq!(default.0.len(), on.0.len(), "seed {seed}");
+                stale_seen += 1;
+            }
+            _ => assert_eq!(default, on, "seed {seed}"),
+        }
+    }
+    assert!(stale_seen > 0);
+}
+
+#[test]
+fn old_blocks_come_only_after_the_block_that_holds_the_end_on_the_disk() {
+    // Realistic grain: the block the disk's end is in reads zeros past
+    // the end, as the kernel zeroes a page past the end of a file; whole
+    // blocks after it may be old.
+    let old = vec![9; 4 * PAGE];
+    let mut seen = 0;
+    for seed in 0..SEEDS {
+        let (after, landing) = grown(
+            fixed(stale(Grain::Block, StaleFrom::Random)),
+            &old,
+            100,
+            3 * PAGE,
+            seed,
+        );
+        let Some((zeros_from, pieces)) = pieces(&landing) else {
+            continue;
+        };
+        seen += 1;
+        assert_eq!(zeros_from, 100, "seed {seed}");
+        assert_eq!(after.len(), 100 + 3 * PAGE, "seed {seed}");
+        assert!(after[..100].iter().all(|&b| b == 1), "seed {seed}");
+        assert!(after[100..PAGE].iter().all(|&b| b == 0), "seed {seed}");
+        let at: Vec<(u64, u64)> = pieces.iter().map(|p| (p.at, p.len)).collect();
+        assert_eq!(
+            at,
+            [(4096, 4096), (8192, 4096), (12288, 100)],
+            "seed {seed}"
+        );
+        assert!(pieces.iter().all(|p| p.from == StaleSource::Random));
+        // Random bytes, not zeros and not what was written.
+        assert!(after[PAGE..].iter().any(|&b| b != 0), "seed {seed}");
+        assert!(after[PAGE..].iter().any(|&b| b != 2), "seed {seed}");
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn the_harsh_grain_puts_old_bytes_right_after_the_end_by_sector() {
+    let old = vec![9; 4 * PAGE];
+    let mut seen = 0;
+    for seed in 0..SEEDS {
+        let (after, landing) = grown(
+            fixed(stale(Grain::Sector, StaleFrom::Zeros)),
+            &old,
+            100,
+            PAGE,
+            seed,
+        );
+        let Some((zeros_from, pieces)) = pieces(&landing) else {
+            continue;
+        };
+        seen += 1;
+        assert_eq!(zeros_from, 100);
+        let at: Vec<u64> = pieces.iter().map(|p| p.at).collect();
+        assert_eq!(
+            at,
+            [100, 512, 1024, 1536, 2048, 2560, 3072, 3584, 4096],
+            "seed {seed}"
+        );
+        assert_eq!(pieces[0].len, 412);
+        assert_eq!(pieces[8].len, 100);
+        assert!(after[100..].iter().all(|&b| b == 0), "seed {seed}");
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn an_old_block_keeps_its_place_in_the_block() {
+    // The 9s the file held before at bytes 100.. come back at the same
+    // bytes: a block is reused whole, so an old byte stays where it was in
+    // its block.
+    let mut old = vec![0; 3 * PAGE];
+    for (i, b) in old.iter_mut().enumerate() {
+        *b = (i % 251) as u8 + 3;
+    }
+    let mut seen = 0;
+    for seed in 0..SEEDS {
+        for grain in [Grain::Block, Grain::Sector] {
+            let (after, landing) = grown(old_of_data(grain, 0), &old, 100, 2 * PAGE, seed);
+            let Some((_, pieces)) = pieces(&landing) else {
+                continue;
+            };
+            seen += 1;
+            // Pieces of an old block of this path come from the write of
+            // `old`, the newest version of those blocks.
+            let first = pieces[0].at as usize;
+            assert_eq!(first, if grain == Grain::Block { PAGE } else { 100 });
+            assert_eq!(
+                after[first..],
+                old[first..100 + 2 * PAGE],
+                "seed {seed} {grain:?}"
+            );
+            for piece in pieces {
+                let StaleSource::Block { path, offset, .. } = &piece.from else {
+                    panic!("seed {seed}: {piece:?}");
+                };
+                assert_eq!(path, &dir().join("data"));
+                assert_eq!(*offset, piece.at);
+            }
+        }
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn a_shifted_copy_brings_another_block_of_the_path_to_the_same_place_in_its_block() {
+    let mut old = vec![0; 3 * PAGE];
+    for (i, b) in old.iter_mut().enumerate() {
+        *b = (i % 251) as u8 + 3;
+    }
+    let mut seen = 0;
+    for seed in 0..SEEDS {
+        let (after, landing) = grown(old_of_data(Grain::Sector, -1), &old, PAGE, PAGE, seed);
+        let Some((_, pieces)) = pieces(&landing) else {
+            continue;
+        };
+        seen += 1;
+        // Sector i of the grown page holds sector i - 1 of the file.
+        assert_eq!(pieces[0].at, PAGE as u64);
+        assert_eq!(
+            after[PAGE..],
+            old[PAGE - SECTOR as usize..2 * PAGE - SECTOR as usize],
+            "seed {seed}"
+        );
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn a_copy_takes_the_newest_version_in_its_range_of_operations_or_zeros() {
+    // Three versions of block 1, written at operations base + 2, + 3 and
+    // + 4 (the open is base + 1): the range picks which one comes back.
+    // The write of 2s is not one of them: its bytes did not land.
+    let mut seen = 0;
+    for seed in 0..SEEDS {
+        let mut stale_landing = false;
+        for (ops, want) in [(0..3, 5), (0..4, 6), (3..u64::MAX, 7), (0..2, 0)] {
+            let (fs, path) = disk();
+            let base = fs.ops();
+            let ops = base + ops.start..base.saturating_add(ops.end);
+            fs.set_grown_bytes(stale(
+                Grain::Block,
+                StaleFrom::Copy {
+                    path: path.clone(),
+                    shift: 0,
+                    ops: ops.clone(),
+                },
+            ));
+            let file = fs.open(&path).unwrap();
+            for fill in [5u8, 6, 7] {
+                file.write_all_at(&[fill; 2 * PAGE], 0).unwrap();
+            }
+            file.set_len(PAGE as u64).unwrap();
+            file.sync_data().unwrap();
+            file.write_all_at(&[2; PAGE], PAGE as u64).unwrap();
+            drop(file);
+            let report = fs.crash(seed);
+            if pieces(&report.writes[0].landing).is_none() {
+                continue;
+            }
+            stale_landing = true;
+            let after = contents(&fs, &path);
+            assert!(
+                after[PAGE..].iter().all(|&b| b == want),
+                "seed {seed}, ops {ops:?}"
+            );
+        }
+        seen += u32::from(stale_landing);
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn mixed_old_blocks_come_from_every_source_and_the_same_seed_gives_the_same_disk() {
+    // Zeros, random bytes, this path's old blocks, and another file's.
+    let run = |seed: u64| {
+        let (fs, path) = disk();
+        fs.set_grown_bytes(stale(Grain::Sector, StaleFrom::Mixed));
+        let other = fs.open(&dir().join("other")).unwrap();
+        other.write_all_at(&[4; 4 * PAGE], 0).unwrap();
+        other.sync_data().unwrap();
+        let file = fs.open(&path).unwrap();
+        file.write_all_at(&[9; 4 * PAGE], 0).unwrap();
+        file.set_len(0).unwrap();
+        file.sync_data().unwrap();
+        file.write_all_at(&[2; 4 * PAGE], 0).unwrap();
+        drop((file, other));
+        let report = fs.crash(seed);
+        (contents(&fs, &path), report)
+    };
+    let mut seen = BTreeSet::new();
+    for seed in 0..SEEDS {
+        let (after, report) = run(seed);
+        assert_eq!((after.clone(), report.clone()), run(seed), "seed {seed}");
+        let Some((_, pieces)) = pieces(&report.writes[0].landing) else {
+            continue;
+        };
+        for piece in pieces {
+            let bytes = &after[piece.at as usize..(piece.at + piece.len) as usize];
+            let what = match &piece.from {
+                StaleSource::Zeros => {
+                    assert!(bytes.iter().all(|&b| b == 0));
+                    "zeros"
+                }
+                StaleSource::Random => "random",
+                StaleSource::Block { path, .. } if path.ends_with("other") => {
+                    assert!(bytes.iter().all(|&b| b == 4));
+                    "other file"
+                }
+                StaleSource::Block { .. } => {
+                    // This path's old 9s. Never the 2s of the very write:
+                    // landing its length alone means its bytes did not.
+                    assert!(bytes.iter().all(|&b| b == 9), "seed {seed}");
+                    "same path"
+                }
+                other => panic!("{other:?}"),
+            };
+            seen.insert(what);
+        }
+    }
+    assert_eq!(
+        seen,
+        BTreeSet::from(["other file", "random", "same path", "zeros"])
+    );
+}
+
+#[test]
+fn old_blocks_stay_on_the_disk_across_crashes() {
+    // A block a file held before a crash can come back after it.
+    let mut seen = 0;
+    for seed in 0..SEEDS {
+        let (fs, path) = disk();
+        fs.set_grown_bytes(stale(
+            Grain::Block,
+            StaleFrom::Copy {
+                path: path.clone(),
+                shift: 0,
+                ops: 0..u64::MAX,
+            },
+        ));
+        let file = fs.open(&path).unwrap();
+        file.write_all_at(&[9; 2 * PAGE], 0).unwrap();
+        drop(file);
+        fs.crash(seed);
+        let file = fs.open(&path).unwrap();
+        file.set_len(PAGE as u64).unwrap();
+        file.write_all_at(&[1; PAGE], 0).unwrap();
+        file.sync_data().unwrap();
+        file.write_all_at(&[2; PAGE], PAGE as u64).unwrap();
+        drop(file);
+        let report = fs.crash(seed);
+        if pieces(&report.writes[0].landing).is_some() {
+            seen += 1;
+            assert_eq!(contents(&fs, &path)[PAGE..], [9; PAGE], "seed {seed}");
+        }
+    }
+    assert!(seen > 0);
+    assert_eq!(BLOCK, PAGE as u64);
+}
+
+#[test]
+fn a_seed_lands_the_writes_it_landed_before_old_blocks_came() {
+    // Pinned from origin/main before design 0039: one write past the end,
+    // crashed with seeds 0..24. Old blocks must not draw before the
+    // landing, with the knob off or on.
+    const BEFORE: &str = "KTKLKTTLKKKLSKTTTSKSLKTK";
+    for grown in [GrownBytes::Zeros, stale(Grain::Sector, StaleFrom::Mixed)] {
+        let landed: String = (0..24)
+            .map(|seed| {
+                let (fs, path) = disk();
+                fs.set_grown_bytes(grown.clone());
+                let file = fs.open(&path).unwrap();
+                file.write_all_at(&[2; PAGE], 0).unwrap();
+                drop(file);
+                match &fs.crash(seed).writes[0].landing {
+                    Landing::Lost => 'L',
+                    Landing::Kept => 'K',
+                    Landing::Torn { .. } => 'T',
+                    Landing::LengthOnly { .. } | Landing::Stale { .. } => 'S',
+                    _ => '?',
+                }
+            })
+            .collect();
+        assert_eq!(landed, BEFORE, "{grown:?}");
+    }
 }
