@@ -571,8 +571,8 @@ fn the_schedulers_view_of_this_process_is_read() {
     const CAP: Duration = Duration::from_secs(5);
     let cpu_before = net::cpu_us();
     let before = net::SchedUsage::now().expect("read on macOS and Linux");
-    // This thread's own CPU time, read inside the stretch above: the
-    // process's can't have grown by less. The loop below stops at 20 ms, so
+    // This thread's own CPU time, read inside the stretch above: on macOS
+    // the process's can't have grown by less (see below for Linux). The loop below stops at 20 ms, so
     // that bound alone can't catch a count in the wrong units (Mach ticks
     // left unconverted are about 1/24 of the ns on Apple silicon).
     let thread_before = thread_cpu_ns();
@@ -596,11 +596,19 @@ fn the_schedulers_view_of_this_process_is_read() {
     let cpu_after = net::cpu_us();
     let grew = after.since(&before);
     assert!(grew.cpu_ns >= WANT_NS, "{grew:?}");
+    // Checked on macOS only. There proc_pid_rusage is the task's total and
+    // keeps the time of threads that have ended, and the Mach-tick units bug
+    // this guards against is macOS-only. On Linux SchedUsage sums
+    // /proc/self/task/*/schedstat, so another test's thread that ends inside
+    // the stretch drops all its CPU from the sum and `grew` can come out
+    // below this thread's own time (PR #141 re-review).
     let spun = thread_after - thread_before;
-    assert!(
-        grew.cpu_ns >= spun,
-        "the process's CPU time grew by less than this thread's {spun} ns: {grew:?}"
-    );
+    if cfg!(target_os = "macos") {
+        assert!(
+            grew.cpu_ns >= spun,
+            "the process's CPU time grew by less than this thread's {spun} ns: {grew:?}"
+        );
+    }
     // Not more than getrusage says around it: the same clock, in ns.
     assert!(
         grew.cpu_ns / 1000 <= (cpu_after - cpu_before) + 1000,
