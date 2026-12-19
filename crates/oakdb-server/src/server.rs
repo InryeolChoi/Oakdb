@@ -106,8 +106,16 @@ pub const SHUTTING_DOWN_MESSAGE: &str = "server is shutting down";
 /// checkpoint.
 pub(crate) const RELEASE: Duration = Duration::from_secs(1);
 
-/// How long the handle keeps trying to wake the accepting thread.
-const WAKE_FOR: Duration = Duration::from_secs(10);
+/// The pause after the first failed knock on the accepting thread; it
+/// doubles after each failure up to [`KNOCK_PAUSE_MAX`] (design 0038 Q2).
+const KNOCK_PAUSE: Duration = Duration::from_millis(20);
+
+/// The longest pause between failed knocks: once a port comes free, the
+/// door closes within this.
+const KNOCK_PAUSE_MAX: Duration = Duration::from_secs(1);
+
+/// How long knocking may fail before it is logged, once (design 0038 Q3).
+const KNOCK_QUIET_FOR: Duration = Duration::from_secs(10);
 
 /// How long a refused or broken connection is given to take its error
 /// before the socket closes.
@@ -360,7 +368,7 @@ impl ShutdownHandle {
             let spawned = thread::Builder::new()
                 .name("oakdb wake".into())
                 .stack_size(LINGER_STACK)
-                .spawn(move || wake(&stop, addr));
+                .spawn(move || wake(&stop, addr, TcpStream::connect_timeout, thread::sleep));
             if spawned.is_err() {
                 let _ = TcpStream::connect_timeout(&addr, LINGER);
             }
@@ -373,15 +381,30 @@ impl ShutdownHandle {
     }
 }
 
+/// Knocks on the listener: connects to it within a time limit. `wake`
+/// takes it as an argument so that tests can pass one that fails, as
+/// [`Spawn`] is taken (design 0038 Q4).
+type Knock = fn(&SocketAddr, Duration) -> io::Result<TcpStream>;
+
+/// Waits between knocks. Tests pass one that does not wait.
+type Pause = fn(Duration);
+
 /// Wakes the accepting thread, asleep in `accept`, by connecting to it
-/// (design 0028 Q2). It keeps knocking until the door is closed: a knock
-/// can fail when descriptors run out, and then `accept` fails too and the
-/// accepting thread sees the flag by itself.
-fn wake(stop: &Stop, addr: SocketAddr) {
-    let give_up = Instant::now() + WAKE_FOR;
-    while !stop.door_closed.load(Ordering::Acquire) && Instant::now() < give_up {
-        match TcpStream::connect_timeout(&addr, LINGER) {
+/// (design 0028 Q2). It never gives up while the door is open (design
+/// 0038 Q1): when the ephemeral ports are used up, every knock fails
+/// while `accept` sleeps on untroubled, and only a knock that gets
+/// through once a port comes free wakes it (issue #132). Between failed
+/// knocks it pauses longer and longer, up to [`KNOCK_PAUSE_MAX`]. It stops
+/// once the door is closed or the listener is gone.
+fn wake(stop: &Stop, addr: SocketAddr, knock: Knock, pause: Pause) {
+    let mut wait = KNOCK_PAUSE;
+    let mut failing_since = None;
+    let mut logged = false;
+    while !stop.door_closed.load(Ordering::Acquire) {
+        match knock(&addr, LINGER) {
             Ok(_knock) => {
+                wait = KNOCK_PAUSE;
+                failing_since = None;
                 let waited = Instant::now() + LINGER;
                 while !stop.door_closed.load(Ordering::Acquire) && Instant::now() < waited {
                     thread::sleep(Duration::from_millis(5));
@@ -389,9 +412,23 @@ fn wake(stop: &Stop, addr: SocketAddr) {
             }
             // The listener is gone: nobody left to wake.
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return,
-            Err(_) => thread::sleep(Duration::from_millis(20)),
+            Err(e) => {
+                let since: Instant = *failing_since.get_or_insert_with(Instant::now);
+                if !logged && since.elapsed() > KNOCK_QUIET_FOR {
+                    eprintln!("oakdb: still waking the accepting thread: {e}");
+                    logged = true;
+                }
+                pause(wait);
+                wait = next_knock_pause(wait);
+            }
         }
     }
+}
+
+/// The pause after the next failed knock: twice this one, up to
+/// [`KNOCK_PAUSE_MAX`].
+fn next_knock_pause(wait: Duration) -> Duration {
+    (wait * 2).min(KNOCK_PAUSE_MAX)
 }
 
 /// What a shutdown came to, for the log and the exit code (design 0028
@@ -1552,6 +1589,100 @@ pub(crate) mod tests {
         assert!(cut.len() <= MAX_MESSAGE + '…'.len_utf8(), "{}", cut.len());
         assert!(cut.len() > MAX_MESSAGE - 3, "{}", cut.len());
         assert!(cut.ends_with("김…"));
+    }
+
+    /// Design 0038 Q4: a knock that finds no ephemeral port left, as when
+    /// they all sit in TIME_WAIT (issue #132).
+    fn no_port() -> io::Result<TcpStream> {
+        Err(io::Error::from(io::ErrorKind::AddrNotAvailable))
+    }
+
+    /// More failed knocks than the ten seconds the handle used to give up
+    /// after (`WAKE_FOR`) allowed: 500 pauses of 20 ms.
+    const LONG_FAILURE: usize = 1_000;
+
+    /// Issue #132: the knock failed for ten seconds while the ephemeral
+    /// ports were used up, `wake` gave up, and the accepting thread slept
+    /// in `accept` for good. It must keep knocking until a knock gets
+    /// through and the door is closed.
+    #[test]
+    fn wake_keeps_knocking_until_a_knock_gets_through_and_the_door_closes() {
+        static KNOCKS: AtomicUsize = AtomicUsize::new(0);
+        fn knock(addr: &SocketAddr, limit: Duration) -> io::Result<TcpStream> {
+            if KNOCKS.fetch_add(1, Ordering::AcqRel) < LONG_FAILURE {
+                return no_port();
+            }
+            TcpStream::connect_timeout(addr, limit)
+        }
+        let stop = Arc::new(Stop::default());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // The accepting thread, asleep in `accept` until someone comes.
+        let door = {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                let _woken = listener.accept().unwrap();
+                stop.door_closed.store(true, Ordering::Release);
+            })
+        };
+
+        wake(&stop, addr, knock, |_| {});
+
+        assert!(stop.door_closed.load(Ordering::Acquire), "wake gave up");
+        assert_eq!(KNOCKS.load(Ordering::Acquire), LONG_FAILURE + 1);
+        door.join().unwrap();
+    }
+
+    /// The one other way out: the listener is gone, so nobody is left to
+    /// wake. Seen after a long failure too, not only at once.
+    #[test]
+    fn wake_stops_once_the_listener_is_gone_even_after_a_long_failure() {
+        static KNOCKS: AtomicUsize = AtomicUsize::new(0);
+        fn knock(_: &SocketAddr, _: Duration) -> io::Result<TcpStream> {
+            if KNOCKS.fetch_add(1, Ordering::AcqRel) < LONG_FAILURE {
+                return no_port();
+            }
+            Err(io::Error::from(io::ErrorKind::ConnectionRefused))
+        }
+        let stop = Stop::default();
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
+
+        wake(&stop, addr, knock, |_| {});
+
+        assert_eq!(KNOCKS.load(Ordering::Acquire), LONG_FAILURE + 1);
+    }
+
+    /// Design 0038 Q2: the pause after each failed knock starts at 20 ms
+    /// and doubles up to 1 s, then stays there.
+    #[test]
+    fn the_pause_between_failed_knocks_doubles_from_20_ms_up_to_1_s() {
+        static KNOCKS: AtomicUsize = AtomicUsize::new(0);
+        static PAUSES: Mutex<Vec<Duration>> = Mutex::new(Vec::new());
+        fn knock(_: &SocketAddr, _: Duration) -> io::Result<TcpStream> {
+            if KNOCKS.fetch_add(1, Ordering::AcqRel) < 10 {
+                return no_port();
+            }
+            Err(io::Error::from(io::ErrorKind::ConnectionRefused))
+        }
+        fn pause(d: Duration) {
+            PAUSES.lock().unwrap().push(d);
+        }
+        let stop = Stop::default();
+
+        wake(
+            &stop,
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
+            knock,
+            pause,
+        );
+
+        let ms: Vec<u128> = PAUSES
+            .lock()
+            .unwrap()
+            .iter()
+            .map(Duration::as_millis)
+            .collect();
+        assert_eq!(ms, [20, 40, 80, 160, 320, 640, 1000, 1000, 1000, 1000]);
     }
 
     /// A [`Spawn`] that never gets a thread, as when the system has none

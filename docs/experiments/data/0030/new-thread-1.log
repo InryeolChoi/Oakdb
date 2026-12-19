@@ -1,0 +1,8 @@
+took 16357 ports in 0.4s
+a connection to the server now fails: Can't assign requested address (os error 49)
+oakdb: still waking the accepting thread: Can't assign requested address (os error 49)
+12.0s after shutdown, ports still taken: run still running
+oakdb: shutting down: 0 connections, 0 in a transaction; waiting up to 10s for transactions
+oakdb: checkpointed and closed
+run returned 0.565s after the ports came back, 12.6s after shutdown: Shutdown { connections: 0, in_transaction: 0, closed: 0, rolled_back: 0, busy: 0, checkpoint: Some(Ok(())), took: 12.5749235s }
+new exit 0
