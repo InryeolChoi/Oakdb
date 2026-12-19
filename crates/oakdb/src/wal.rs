@@ -7,36 +7,39 @@
 //! replays the WAL over the data file.
 //!
 //! ```text
-//! header         magic "oakwal\0\0" · checkpoint (u64) · crc (u32)
+//! header         magic "oakwal\0\x05" · checkpoint · db_id · salt (u64 each)
+//!                · crc (u32)
 //! page record    kind 1 (u8) · page_no (u64) · page (4096 bytes) · crc (u32)
 //! commit record  kind 2 (u8) · root · page_count · free_head · free_count
 //!                (u64 each, free_head 0 = none) · crc (u32)
 //! ```
 //!
 //! Integers are little-endian. The header names the checkpoint the WAL
-//! follows (0 for a new database), and its crc is the CRC-32C of the bytes
-//! before it, carried on from [`START`]. Each record's crc is the CRC-32C
-//! of its bytes before the crc, carried on from the crc of the record
-//! before it, or of the header for the first. A record only checks out in
-//! the place it was written, after the records it was written after and
-//! under the header of the same checkpoint, so a stale record left behind
-//! a shorter one or from an older WAL of this database does not join the
-//! chain. Replay stops at the first record that does not check out, and
-//! page records count only once a commit record follows them.
+//! follows (0 for a new database), the database's id, drawn once when it
+//! was made, and a salt drawn again each time a header is written: by
+//! every opening and every checkpoint (design 0040). Its crc is the
+//! CRC-32C of the bytes before it, carried on from [`START`]. Each
+//! record's crc is the CRC-32C of its bytes before the crc, carried on
+//! from the crc of the record before it, or of the header for the first.
+//! A record only checks out in the place it was written, after the
+//! records it was written after and under the very header it was written
+//! under. So none of these join the chain, even where a file system that
+//! lands a grown length before the bytes (ext4 `data=writeback`) shows
+//! them past the synced end (design 0039, experiment 0031):
+//! - a stale record left behind a shorter one, or a copy of a record in a
+//!   later place: the records before differ;
+//! - a record of an older WAL of this database: the checkpoint differs;
+//! - a commit an earlier opening cut off, in the same place after the
+//!   same records: the salt differs, as opening wrote a new header;
+//! - another database's records: the id differs.
 //!
-//! Known exceptions (design 0039, experiment 0031; issue #140 is to close
-//! them). The chain proves a record was written in this place after these
-//! bytes, not that it belongs here now. A file system that lands a grown
-//! length before the bytes (ext4 `data=writeback`) can show old blocks
-//! past the synced end, and two kinds of them check out:
-//! - a commit opening cut off, written in the same place after the same
-//!   records: when the next commit there is cut short, it comes back;
-//! - another database's records under a header of the same checkpoint
-//!   number: every new database's WAL begins with the same bytes, so
-//!   another's first commit checks out here. Another's header of a later
-//!   checkpoint in a WAL emptied by a checkpoint makes opening fail.
+//! Opening writes the records it keeps again under its new header, with
+//! their crcs worked out again ([`rechain`]). Replay stops at the first
+//! record that does not check out, and page records count only once a
+//! commit record follows them. Whether a header is this database's is
+//! for opening to tell, by the id in the data file's meta slot.
 //!
-//! `tests/stale_wal_tail.rs` asserts what happens today in each case.
+//! `tests/stale_wal_tail.rs` plays each case.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -62,13 +65,18 @@ pub(crate) const NEW_FILE: &str = "oakdb.wal.new";
 /// out.
 pub(crate) const START: u32 = 0x0AC0_DB10;
 
-const MAGIC: &[u8; 8] = b"oakwal\0\0";
-/// Bytes of the header: magic, checkpoint number, crc.
-const HEADER: usize = 20;
+/// The last byte is the format: 5, with the meta page's (design 0040).
+const MAGIC: &[u8; 8] = b"oakwal\0\x05";
+/// The magic of the format before, whose header had no id and no salt.
+const OLD_MAGIC: &[u8; 8] = b"oakwal\0\0";
+/// Bytes of the header: magic, checkpoint number, id, salt, crc.
+const HEADER: usize = 36;
 /// [`HEADER`] as a file length.
 pub(crate) const HEADER_LEN: u64 = HEADER as u64;
 const CHECKPOINT_AT: usize = 8;
-const HEADER_BODY: usize = CHECKPOINT_AT + 8;
+const ID_AT: usize = CHECKPOINT_AT + 8;
+const SALT_AT: usize = ID_AT + 8;
+const HEADER_BODY: usize = SALT_AT + 8;
 
 const PAGE: u8 = 1;
 const COMMIT: u8 = 2;
@@ -99,33 +107,57 @@ pub(crate) struct Tail {
 }
 
 impl Tail {
-    /// The tail of a WAL that follows `checkpoint` and holds no commit yet.
-    pub(crate) fn after_header(checkpoint: u64) -> Tail {
+    /// The tail of a WAL that holds `header` and no commit yet.
+    pub(crate) fn after_header(header: Header) -> Tail {
         Tail {
             end: HEADER_LEN,
-            crc: encode_header(checkpoint).1,
+            crc: header.encode().1,
         }
     }
 }
 
-/// The header of a WAL that follows checkpoint `checkpoint`, and the crc
-/// its first record carries on from.
-pub(crate) fn encode_header(checkpoint: u64) -> ([u8; HEADER], u32) {
-    let mut header = [0; HEADER];
-    header[..CHECKPOINT_AT].copy_from_slice(MAGIC);
-    header[CHECKPOINT_AT..HEADER_BODY].copy_from_slice(&checkpoint.to_le_bytes());
-    let crc = crc32c::crc32c_append(START, &header[..HEADER_BODY]);
-    header[HEADER_BODY..].copy_from_slice(&crc.to_le_bytes());
-    (header, crc)
+/// What a WAL header says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Header {
+    /// The checkpoint the WAL follows.
+    pub(crate) checkpoint: u64,
+    /// The database's id, the same as its meta slots'.
+    pub(crate) db_id: u64,
+    /// Drawn again each time a header is written.
+    pub(crate) salt: u64,
+}
+
+impl Header {
+    /// The header's bytes, and the crc its first record carries on from.
+    pub(crate) fn encode(self) -> ([u8; HEADER], u32) {
+        let mut header = [0; HEADER];
+        header[..CHECKPOINT_AT].copy_from_slice(MAGIC);
+        header[CHECKPOINT_AT..ID_AT].copy_from_slice(&self.checkpoint.to_le_bytes());
+        header[ID_AT..SALT_AT].copy_from_slice(&self.db_id.to_le_bytes());
+        header[SALT_AT..HEADER_BODY].copy_from_slice(&self.salt.to_le_bytes());
+        let crc = crc32c::crc32c_append(START, &header[..HEADER_BODY]);
+        header[HEADER_BODY..].copy_from_slice(&crc.to_le_bytes());
+        (header, crc)
+    }
+
+    /// The header `bytes` hold, if they are one that checks out.
+    fn decode(bytes: &[u8; HEADER]) -> Option<Header> {
+        let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        let header = Header {
+            checkpoint: u64_at(CHECKPOINT_AT),
+            db_id: u64_at(ID_AT),
+            salt: u64_at(SALT_AT),
+        };
+        (header.encode().0 == *bytes).then_some(header)
+    }
 }
 
 /// What replaying a WAL found.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Replayed {
-    /// The checkpoint the header names, or `None` if the WAL holds no
-    /// header that checks out and nothing after it: new, or cut short
-    /// while it was started.
-    pub(crate) checkpoint: Option<u64>,
+    /// The header, or `None` if the WAL holds no header that checks out
+    /// and nothing after it: new, or cut short while it was started.
+    pub(crate) header: Option<Header>,
     /// The latest committed image of each page the WAL holds, with its
     /// page checksum filled in.
     pub(crate) pages: BTreeMap<u64, Box<[u8; PAGE_SIZE]>>,
@@ -140,21 +172,28 @@ pub(crate) struct Replayed {
 pub(crate) struct Wal<F: FsFile> {
     file: F,
     tail: Tail,
-    /// The checkpoint the WAL follows.
-    checkpoint: u64,
+    /// The header the WAL starts with.
+    header: Header,
+    /// The salt opening drew, and how many times the WAL was started
+    /// again since: what the next checkpoint's salt is worked out from
+    /// ([`checkpoint_salt`]).
+    opening_salt: u64,
+    starts: u64,
     /// Every page a commit in the WAL holds an image of: the pages the
     /// next checkpoint moves to the data file.
     pages: BTreeSet<u64>,
 }
 
 impl<F: FsFile> Wal<F> {
-    /// The WAL in `file`, which follows `checkpoint` and whose last commit
-    /// ends at `tail`, with images of `pages`.
-    pub(crate) fn new(file: F, tail: Tail, checkpoint: u64, pages: BTreeSet<u64>) -> Self {
+    /// The WAL in `file`, which starts with `header` and whose last
+    /// commit ends at `tail`, with images of `pages`.
+    pub(crate) fn new(file: F, tail: Tail, header: Header, pages: BTreeSet<u64>) -> Self {
         Wal {
             file,
             tail,
-            checkpoint,
+            header,
+            opening_salt: header.salt,
+            starts: 0,
             pages,
         }
     }
@@ -166,15 +205,27 @@ impl<F: FsFile> Wal<F> {
     /// checkpoint calls it, on a WAL with commits in it, so reads seeing it
     /// empty while the disk does not cannot happen here: the engine stops
     /// at a failed sync, and opening writes a new WAL file (design 0014).
+    ///
+    /// The new header has a new salt (design 0040 Q2), worked out from the
+    /// salt opening drew and how many starts came before: the commit
+    /// thread holds no file system to draw from, and a salt only has to
+    /// differ from this database's others. Opening's salt is unguessable,
+    /// and no two starts of one opening give the same salt.
     pub(crate) fn start(&mut self, checkpoint: u64) -> Result<()> {
         if self.file.size()? > 0 {
             self.file.set_len(0)?;
             self.file.sync_data()?;
         }
-        self.file.write_all_at(&encode_header(checkpoint).0, 0)?;
+        self.starts += 1;
+        let header = Header {
+            checkpoint,
+            salt: checkpoint_salt(self.opening_salt, self.starts),
+            ..self.header
+        };
+        self.file.write_all_at(&header.encode().0, 0)?;
         self.file.sync_data()?;
-        self.tail = Tail::after_header(checkpoint);
-        self.checkpoint = checkpoint;
+        self.tail = Tail::after_header(header);
+        self.header = header;
         self.pages.clear();
         Ok(())
     }
@@ -210,7 +261,11 @@ impl<F: FsFile> Wal<F> {
     }
 
     pub(crate) fn checkpoint(&self) -> u64 {
-        self.checkpoint
+        self.header.checkpoint
+    }
+
+    pub(crate) fn db_id(&self) -> u64 {
+        self.header.db_id
     }
 
     pub(crate) fn pages(&self) -> &BTreeSet<u64> {
@@ -274,6 +329,43 @@ fn seal(out: &mut Vec<u8>, start: usize, prev: u32) -> u32 {
     crc
 }
 
+/// The salt of the `start`th start of the WAL since the opening that
+/// drew `opening_salt`: output `start` of SplitMix64 seeded with it. The
+/// state is the seed plus `start` times an odd constant, so it differs for
+/// every `start` below 2^64, and the mixing after it is one to one: no two
+/// starts of one opening share a salt.
+fn checkpoint_salt(opening_salt: u64, start: u64) -> u64 {
+    const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut z = opening_salt.wrapping_add(start.wrapping_mul(GAMMA));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// The WAL that starts with `header` and holds the commits `records`
+/// holds, which checked out under another header: the same records with
+/// their crcs worked out again, chained on from the new header's. Returns
+/// the bytes and the crc the next commit carries on from. Only what
+/// [`replay`] accepted is to come here; it is not checked again.
+pub(crate) fn rechain(header: Header, records: &[u8]) -> (Vec<u8>, u32) {
+    let (bytes, mut crc) = header.encode();
+    let mut out = Vec::with_capacity(HEADER + records.len());
+    out.extend_from_slice(&bytes);
+    let mut at = 0;
+    while at < records.len() {
+        let body = match records[at] {
+            PAGE => PAGE_BODY,
+            COMMIT => COMMIT_BODY,
+            kind => unreachable!("replay accepted a record of kind {kind}"),
+        };
+        let start = out.len();
+        out.extend_from_slice(&records[at..at + body]);
+        crc = seal(&mut out, start, crc);
+        at += body + CRC_LEN;
+    }
+    (out, crc)
+}
+
 /// Makes `bytes` the WAL of the database in `dir`, durably, and returns
 /// the file that holds it. They go to a new file, synced, which is then
 /// renamed over the WAL and the directory synced: the old WAL is never
@@ -306,10 +398,10 @@ pub(crate) fn write_new<F: Fs>(fs: &F, dir: &Path, bytes: &[u8]) -> Result<F::Fi
 /// a cut while writing the header can leave (the new length lands, the
 /// bytes do not), it counts as having none. A longer WAL whose header does
 /// not check out is refused: the records after it may be acknowledged
-/// commits.
+/// commits. So is one of the format before, by its magic.
 pub(crate) fn replay(bytes: &[u8]) -> Result<Replayed> {
     let mut done = Replayed {
-        checkpoint: None,
+        header: None,
         pages: BTreeMap::new(),
         meta: None,
         tail: Tail { end: 0, crc: START },
@@ -317,19 +409,20 @@ pub(crate) fn replay(bytes: &[u8]) -> Result<Replayed> {
     let Some(header) = bytes.get(..HEADER) else {
         return Ok(done);
     };
-    let checkpoint = u64::from_le_bytes(
-        header[CHECKPOINT_AT..HEADER_BODY]
-            .try_into()
-            .expect("the field is 8 bytes"),
-    );
-    if header != encode_header(checkpoint).0 {
+    let header: &[u8; HEADER] = header.try_into().expect("HEADER bytes");
+    let Some(header) = Header::decode(header) else {
         if bytes.len() as u64 == HEADER_LEN {
             return Ok(done);
         }
+        if bytes.starts_with(OLD_MAGIC) {
+            return Err(Error::Corrupt(
+                "WAL of an older format, without a database id".into(),
+            ));
+        }
         return Err(Error::Corrupt("WAL header is damaged".into()));
-    }
-    done.checkpoint = Some(checkpoint);
-    done.tail = Tail::after_header(checkpoint);
+    };
+    done.header = Some(header);
+    done.tail = Tail::after_header(header);
     // Pages of the commit being read, applied once its commit record is.
     let mut pending = Vec::new();
     let (mut at, mut crc) = (HEADER, done.tail.crc);
@@ -369,6 +462,22 @@ pub(crate) fn replay(bytes: &[u8]) -> Result<Replayed> {
 mod tests {
     use super::*;
 
+    fn header(checkpoint: u64) -> Header {
+        Header {
+            checkpoint,
+            db_id: 0xD8,
+            salt: 0x5A,
+        }
+    }
+
+    fn encode_header(checkpoint: u64) -> ([u8; HEADER], u32) {
+        header(checkpoint).encode()
+    }
+
+    fn checkpoint_of(replayed: &Replayed) -> Option<u64> {
+        replayed.header.map(|header| header.checkpoint)
+    }
+
     fn page(byte: u8) -> [u8; PAGE_SIZE] {
         [byte; PAGE_SIZE]
     }
@@ -405,7 +514,7 @@ mod tests {
     fn a_wal_shorter_than_a_header_holds_nothing() {
         for len in [0, 1, HEADER - 1] {
             let replayed = replay(&encode_header(3).0[..len]).unwrap();
-            assert_eq!(replayed.checkpoint, None, "len {len}");
+            assert_eq!(checkpoint_of(&replayed), None, "len {len}");
             assert_eq!(replayed.meta, None);
             assert!(replayed.pages.is_empty());
         }
@@ -418,22 +527,23 @@ mod tests {
         let mut header = encode_header(3).0;
         header[17] ^= 1;
         for wal in [header, [0; HEADER]] {
-            assert_eq!(replay(&wal).unwrap().checkpoint, None);
+            assert_eq!(checkpoint_of(&replay(&wal).unwrap()), None);
         }
     }
 
     #[test]
     fn a_header_alone_names_its_checkpoint_and_holds_nothing() {
         let replayed = replay(&encode_header(3).0).unwrap();
-        assert_eq!(replayed.checkpoint, Some(3));
+        assert_eq!(checkpoint_of(&replayed), Some(3));
         assert_eq!(replayed.meta, None);
-        assert_eq!(replayed.tail, Tail::after_header(3));
+        assert_eq!(replayed.header, Some(header(3)));
+        assert_eq!(replayed.tail, Tail::after_header(header(3)));
     }
 
     #[test]
     fn a_damaged_header_is_refused() {
         let (wal, ..) = two_commits();
-        for at in [0, 9, HEADER - 1] {
+        for at in [0, 9, 17, 25, HEADER - 1] {
             let mut damaged = wal.clone();
             damaged[at] ^= 1;
             assert!(
@@ -453,7 +563,7 @@ mod tests {
 
         let replayed = replay(&wal).unwrap();
 
-        assert_eq!(replayed.checkpoint, Some(4));
+        assert_eq!(checkpoint_of(&replayed), Some(4));
         assert_eq!(replayed.meta, None);
     }
 
@@ -463,7 +573,7 @@ mod tests {
 
         let replayed = replay(&wal).unwrap();
 
-        assert_eq!(replayed.checkpoint, Some(3));
+        assert_eq!(checkpoint_of(&replayed), Some(3));
         assert_eq!(replayed.meta, Some(meta(3)));
         assert_eq!(replayed.pages.len(), 2);
         assert_eq!(*replayed.pages[&2], image(2, 1));
@@ -540,5 +650,75 @@ mod tests {
         let mut wal = header.to_vec();
         wal.extend(encode_commit(crc, &[(2, &page(1))], meta).0);
         assert_eq!(replay(&wal).unwrap().meta, Some(meta));
+    }
+
+    #[test]
+    fn records_written_under_another_salt_or_id_do_not_check_out() {
+        let (wal, ..) = two_commits();
+        for other in [
+            Header {
+                salt: 0x5B,
+                ..header(3)
+            },
+            Header {
+                db_id: 0xD9,
+                ..header(3)
+            },
+        ] {
+            let mut moved = wal.clone();
+            moved[..HEADER].copy_from_slice(&other.encode().0);
+            let replayed = replay(&moved).unwrap();
+            assert_eq!(replayed.header, Some(other));
+            assert_eq!(replayed.meta, None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn rechained_records_check_out_under_the_new_header() {
+        let (wal, first, _) = two_commits();
+        let new = Header {
+            salt: 0x77,
+            ..header(3)
+        };
+
+        let (rechained, crc) = rechain(new, &wal[HEADER..]);
+
+        assert_eq!(rechained.len(), wal.len());
+        assert_ne!(rechained, wal);
+        let replayed = replay(&rechained).unwrap();
+        assert_eq!(replayed.header, Some(new));
+        assert_eq!(replayed.meta, Some(meta(3)));
+        assert_eq!(*replayed.pages[&3], image(3, 3));
+        assert_eq!(replayed.tail.end, wal.len() as u64);
+        assert_eq!(replayed.tail.crc, crc);
+        // Only the crcs differ: the first record's body is the same, its
+        // crc is not.
+        let crc_at = HEADER + PAGE_BODY;
+        assert_eq!(rechained[HEADER..crc_at], wal[HEADER..crc_at]);
+        assert_ne!(rechained[crc_at..crc_at + 4], wal[crc_at..crc_at + 4]);
+        assert!(first > crc_at);
+        // And the old records do not check out under the new header.
+        let mut old = rechained[..HEADER].to_vec();
+        old.extend_from_slice(&wal[HEADER..]);
+        assert_eq!(replay(&old).unwrap().meta, None);
+    }
+
+    #[test]
+    fn a_wal_of_the_format_before_is_refused() {
+        // Its 20-byte header: magic, checkpoint, crc; then a record.
+        let mut old = OLD_MAGIC.to_vec();
+        old.extend_from_slice(&[0; 12]);
+        old.extend_from_slice(&[COMMIT; 40]);
+        let err = replay(&old).unwrap_err();
+        assert!(err.to_string().contains("older format"), "{err}");
+    }
+
+    #[test]
+    fn each_start_of_one_opening_has_its_own_salt() {
+        let salts: BTreeSet<u64> = (1..=10_000).map(|n| checkpoint_salt(0x5A, n)).collect();
+        assert_eq!(salts.len(), 10_000);
+        // SplitMix64's published first output for seed 1234567, as fs/sim.rs
+        // checks too: this is the same generator.
+        assert_eq!(checkpoint_salt(1234567, 1), 6457827717110365317);
     }
 }

@@ -667,6 +667,10 @@ impl Fs for NoSyncFs {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         std::fs::rename(from, to)
     }
+
+    fn random_u64(&self) -> io::Result<u64> {
+        oakdb::fs::StdFs.random_u64()
+    }
 }
 
 impl FsFile for NoSyncFile {

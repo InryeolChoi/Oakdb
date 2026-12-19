@@ -1,0 +1,20 @@
+$ crash_sim twice 0 20000 harsh
+twice seeds 0..20000, KeepsOld, Stale(Stale { grain: Sector, from: Mixed })
+after the first power cut:
+  intact                                      20000
+  of which the cut commit was not there: 13315
+seeds where a write landed old bytes past the end: 3253
+  pieces from other database                  20553
+  pieces from other file of this database      2219
+  pieces from random                          14474
+  pieces from same path                       34193
+  pieces from zeros                           14199
+after the second power cut:
+  intact                                      20000   first: seed 0
+seeds where a write landed old bytes past the end: 3257
+  pieces from other database                  16339
+  pieces from other file of this database      3780
+  pieces from random                          14766
+  pieces from same path                       39213
+  pieces from zeros                           14832
+seeds that lost an acknowledged commit, under any verdict: 0

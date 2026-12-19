@@ -1,0 +1,10 @@
+$ crash_sim every 23 8 stale
+workload 23: 17 commits, 90 cut points x 8 crash seeds, KeepsOld, Stale(Stale { grain: Block, from: Mixed })
+cut points where at least one crash seed breaks the promise: 0 of 90
+  intact                                        720
+runs that lost an acknowledged commit, under any verdict: 0
+seeds where a write landed old bytes past the end: 73
+  pieces from other database                     69
+  pieces from other file of this database         4
+  pieces from same path                           7
+  pieces from zeros                               5
