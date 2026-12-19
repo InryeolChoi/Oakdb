@@ -1,0 +1,5 @@
+took 16357 ports in 0.4s
+a connection to the server now fails: Can't assign requested address (os error 49)
+12.0s after shutdown, ports still taken: run still running
+STUCK: run still running 30s after the ports came back
+old exit 2

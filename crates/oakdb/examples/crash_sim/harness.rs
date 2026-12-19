@@ -7,23 +7,62 @@
 //! database against the promise: every acknowledged commit is there, and
 //! the commit the power cut short is there completely or not at all. It
 //! uses only the engine's public API.
+//!
+//! [`run_with`] adds faults: old blocks past the end of a grown file, and
+//! another database on the same disk whose blocks they can be. And
+//! [`run_twice`] cuts the power twice, to see whether a commit the first
+//! opening cut off comes back after the second (design 0039).
 
 // Each user (the example, the tests) uses a different part.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oakdb::fs::sim::{CrashReport, SimFs, TornSector};
+use oakdb::fs::sim::{CrashReport, Grain, GrownBytes, SimFs, Stale, StaleFrom, TornSector};
 use oakdb::Db;
 
 /// Where the database lives on the simulated disk.
 pub const DIR: &str = "/oak";
+
+/// Where [`Faults::other_db`] puts another database on the same disk.
+pub const OTHER_DIR: &str = "/other";
 
 /// Keys are `0..KEYS`, stored as 4 big-endian bytes.
 pub const KEYS: u32 = 200;
 
 /// What the database holds: key number → value.
 pub type Model = BTreeMap<u32, Vec<u8>>;
+
+/// Every key and value the database was asked to hold, by a commit that
+/// was acknowledged or cut short: anything else it holds came from
+/// elsewhere.
+pub type Written = BTreeSet<(u32, Vec<u8>)>;
+
+/// The faults of the disk a run plays on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Faults {
+    pub torn_sector: TornSector,
+    pub grown_bytes: GrownBytes,
+    /// Before the database, another one at [`OTHER_DIR`] commits a
+    /// workload of its own, checkpoints and reopens, so its blocks are
+    /// on the disk as old blocks (design 0039 section 4-2).
+    pub other_db: bool,
+}
+
+impl Faults {
+    /// Old blocks from every source in units of `grain`, with another
+    /// database on the disk (design 0039 Q4, Q5).
+    pub fn stale(grain: Grain) -> Faults {
+        Faults {
+            grown_bytes: GrownBytes::Stale(Stale {
+                grain,
+                from: StaleFrom::Mixed,
+            }),
+            other_db: true,
+            ..Faults::default()
+        }
+    }
+}
 
 /// One change inside a transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,19 +123,58 @@ impl Workload {
     /// committing every transaction and running the checkpoints takes.
     pub fn total_ops(&self) -> u64 {
         let fs = SimFs::new();
+        self.play_whole(&fs, DIR);
+        fs.ops()
+    }
+
+    /// How many operations that change the disk come before each commit
+    /// that writes to the WAL, when opening a new database and playing the
+    /// workload. A commit that changes nothing writes nothing.
+    pub fn commit_starts(&self) -> Vec<u64> {
+        let fs = SimFs::new();
         let db = Db::open_with(fs.clone(), DIR).unwrap();
+        let mut starts = Vec::new();
         for (i, ops) in self.commits.iter().enumerate() {
-            let mut txn = db.begin();
-            for op in ops {
-                op.apply_to(&mut txn);
+            let start = fs.ops();
+            commit(&db, ops).unwrap();
+            if fs.ops() > start {
+                starts.push(start);
             }
-            txn.commit().unwrap();
             if self.checkpoints.contains(&i) {
                 db.checkpoint().unwrap();
             }
         }
-        fs.ops()
+        starts
     }
+
+    /// Opens the database in `dir`, commits every transaction and runs
+    /// the checkpoints, with the power on.
+    fn play_whole(&self, fs: &SimFs, dir: &str) {
+        let db = Db::open_with(fs.clone(), dir).unwrap();
+        for (i, ops) in self.commits.iter().enumerate() {
+            commit(&db, ops).unwrap();
+            if self.checkpoints.contains(&i) {
+                db.checkpoint().unwrap();
+            }
+        }
+    }
+}
+
+/// Commits one transaction of `ops`.
+fn commit(db: &Db<SimFs>, ops: &[Op]) -> oakdb::Result<()> {
+    let mut txn = db.begin();
+    for op in ops {
+        op.apply_to(&mut txn);
+    }
+    txn.commit()
+}
+
+/// Another database at [`OTHER_DIR`], made from `seed`: it plays a
+/// workload of its own, then is opened again, so its WAL was emptied by
+/// checkpoints and replaced by opening, and its blocks are old blocks.
+fn other_database(fs: &SimFs, seed: u64) {
+    Workload::generate(seed ^ 0x07E4_DB00_0000_0039).play_whole(fs, OTHER_DIR);
+    drop(Db::open_with(fs.clone(), OTHER_DIR).unwrap());
 }
 
 /// Everything one run needs, made from one seed.
@@ -127,6 +205,67 @@ impl Case {
     /// Plays the case. The same case always runs the same way.
     pub fn run(&self) -> Run {
         run(&self.workload, self.cut_after, self.crash_seed)
+    }
+}
+
+/// A case of two power cuts, made from one seed (design 0039 section
+/// 4-3): the first in a commit's sync, so its bytes were written and may
+/// be lost; the second in the sync of the first commit after reopening,
+/// which goes where the first one's bytes went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TwiceCase {
+    pub seed: u64,
+    pub workload: Workload,
+    pub cut_after: u64,
+    pub crash_seed: u64,
+    /// What is committed after reopening; only its first commit runs.
+    pub more: Workload,
+    pub crash_seed_2: u64,
+}
+
+impl TwiceCase {
+    /// The power goes in the sync of the first commit after reopening:
+    /// its write is the first operation, the sync the second.
+    pub const CUT_AFTER_2: u64 = 1;
+
+    pub fn from_seed(seed: u64) -> TwiceCase {
+        let mut rng = Rng(seed ^ 0x7_14CE);
+        // A workload with a commit that writes to the WAL, to cut.
+        let (workload, starts) = loop {
+            let workload = Workload::generate(rng.next());
+            let starts = workload.commit_starts();
+            if !starts.is_empty() {
+                break (workload, starts);
+            }
+        };
+        let commit = rng.below(starts.len() as u64) as usize;
+        TwiceCase {
+            seed,
+            // The commit's write is one operation; the sync after it fails.
+            cut_after: starts[commit] + 1,
+            crash_seed: rng.next(),
+            // Its first commit puts a key, so it writes to the WAL.
+            more: loop {
+                let more = Workload::generate(rng.next());
+                if more.commits[0].iter().any(|op| matches!(op, Op::Put(..))) {
+                    break more;
+                }
+            },
+            crash_seed_2: rng.next(),
+            workload,
+        }
+    }
+
+    pub fn run(&self, faults: &Faults) -> Twice {
+        run_twice(
+            &self.workload,
+            self.cut_after,
+            self.crash_seed,
+            &self.more,
+            Self::CUT_AFTER_2,
+            self.crash_seed_2,
+            faults,
+        )
     }
 }
 
@@ -176,6 +315,14 @@ pub enum Verdict {
     /// The commit the power cut short is there for some keys and not
     /// others. Holds every key it changed, old and new alike.
     HalfCommit(Vec<u32>),
+    /// The database holds keys with values it was never asked to give
+    /// them: another database's data (design 0039 G). Checked before the
+    /// others, which it would show up as.
+    Foreign(Vec<u32>),
+    /// A commit the power cut short, which the opening after that cut did
+    /// not find, is back after a second cut: the keys that differ from
+    /// what is allowed hold what it wrote (design 0039 F, Q1).
+    Resurrected(Vec<u32>),
 }
 
 impl Verdict {
@@ -235,6 +382,59 @@ pub fn judge(after: &Model, acked: &Model, cut: Option<&Model>) -> Verdict {
     }
 }
 
+/// [`judge`], and then, if the promise is broken, whether by data this
+/// database never wrote (`written` holds all it did) or by `zombie`, the
+/// state a commit the first opening cut off would have left, coming back.
+pub fn judge_with(
+    after: &Model,
+    acked: &Model,
+    cut: Option<&Model>,
+    written: &Written,
+    zombie: Option<&Model>,
+) -> Verdict {
+    let verdict = judge(after, acked, cut);
+    if verdict.is_intact() {
+        return verdict;
+    }
+    let foreign: Vec<u32> = after
+        .iter()
+        .filter(|&(k, v)| !written.contains(&(*k, v.clone())))
+        .map(|(k, _)| *k)
+        .collect();
+    if !foreign.is_empty() {
+        return Verdict::Foreign(foreign);
+    }
+    if let Some(zombie) = zombie {
+        let cut = cut.unwrap_or(acked);
+        let keys: BTreeSet<u32> = [acked, cut, after]
+            .iter()
+            .flat_map(|m| m.keys().copied())
+            .collect();
+        let off: Vec<u32> = keys
+            .into_iter()
+            .filter(|k| after.get(k) != acked.get(k) && after.get(k) != cut.get(k))
+            .collect();
+        if !off.is_empty() && off.iter().all(|k| after.get(k) == zombie.get(k)) {
+            return Verdict::Resurrected(off);
+        }
+    }
+    verdict
+}
+
+/// Keys whose acknowledged value `after` does not hold, among those the
+/// cut commit did not touch: what [`Verdict::LostAcknowledged`] names,
+/// whatever the verdict.
+pub fn lost_acknowledged(after: &Model, acked: &Model, cut: Option<&Model>) -> Vec<u32> {
+    let cut = cut.unwrap_or(acked);
+    let keys: BTreeSet<u32> = [acked, cut, after]
+        .iter()
+        .flat_map(|m| m.keys().copied())
+        .collect();
+    keys.into_iter()
+        .filter(|k| acked.get(k) == cut.get(k) && after.get(k) != acked.get(k))
+        .collect()
+}
+
 /// What happened in one run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
@@ -251,6 +451,17 @@ pub struct Run {
     pub acked_state: Model,
     pub cut_state: Option<Model>,
     pub after: Option<Model>,
+    /// [`lost_acknowledged`], if the database could be read: an
+    /// acknowledged commit lost under another verdict counts too.
+    pub lost_acked: Vec<u32>,
+}
+
+/// What happened in a run of two power cuts. `second` is `None` if the
+/// first already broke the promise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Twice {
+    pub first: Run,
+    pub second: Option<Run>,
 }
 
 /// Opens a new database on a simulated disk, cuts the power after
@@ -271,75 +482,138 @@ pub fn run_on(
     crash_seed: u64,
     torn_sector: TornSector,
 ) -> Run {
-    let fs = SimFs::new();
-    fs.set_torn_sector(torn_sector);
-    fs.fail_after(cut_after);
-    let caused_by_the_cut = |what: &str, e: oakdb::Error| {
-        assert_eq!(
-            fs.ops(),
-            cut_after,
-            "{what} failed with the power still on: {e}"
-        );
+    let faults = Faults {
+        torn_sector,
+        ..Faults::default()
     };
-    let mut acked = Model::new();
-    let mut acked_commits = 0;
-    let mut cut = None;
-    match Db::open_with(fs.clone(), DIR) {
-        Err(e) => caused_by_the_cut("creating the database", e),
-        Ok(db) => {
-            for (i, ops) in workload.commits.iter().enumerate() {
-                let mut next = acked.clone();
-                let mut txn = db.begin();
-                for op in ops {
-                    op.apply_to(&mut txn);
-                    op.apply_to_model(&mut next);
-                }
-                match txn.commit() {
-                    Ok(()) => {
-                        acked = next;
-                        acked_commits += 1;
-                    }
-                    Err(e) => {
-                        caused_by_the_cut(&format!("commit {i}"), e);
-                        cut = Some((i, next));
-                        break;
-                    }
-                }
-                // A checkpoint changes nothing the database holds, so a
-                // cut in one leaves no commit cut short.
-                if workload.checkpoints.contains(&i) {
-                    if let Err(e) = db.checkpoint() {
-                        caused_by_the_cut(&format!("checkpoint after commit {i}"), e);
-                        break;
-                    }
-                }
+    run_with(workload, cut_after, crash_seed, &faults)
+}
+
+/// [`run`] on a disk with `faults`. `cut_after` counts from the start of
+/// this database's work, after the other database's, if any.
+pub fn run_with(workload: &Workload, cut_after: u64, crash_seed: u64, faults: &Faults) -> Run {
+    first_run(workload, cut_after, crash_seed, faults).0
+}
+
+/// The commits played so far, and what they asked the database to hold.
+struct Played {
+    acked: Model,
+    acked_commits: usize,
+    cut: Option<(usize, Model)>,
+    written: Written,
+}
+
+impl Played {
+    fn from(acked: Model, written: Written) -> Played {
+        Played {
+            acked,
+            acked_commits: 0,
+            cut: None,
+            written,
+        }
+    }
+}
+
+/// Fails the run if `e` came with the power still on: the verdict only
+/// means something for failures the power cut caused.
+fn caused_by_the_cut(fs: &SimFs, base: u64, cut_after: u64, what: &str, e: oakdb::Error) {
+    assert_eq!(
+        fs.ops() - base,
+        cut_after,
+        "{what} failed with the power still on: {e}"
+    );
+}
+
+/// Commits `workload` on `db` until the power goes, `cut_after` operations
+/// after `base`.
+fn play(
+    fs: &SimFs,
+    db: &Db<SimFs>,
+    workload: &Workload,
+    base: u64,
+    cut_after: u64,
+    played: &mut Played,
+) {
+    for (i, ops) in workload.commits.iter().enumerate() {
+        let mut next = played.acked.clone();
+        for op in ops {
+            op.apply_to_model(&mut next);
+            if let Op::Put(key, value) = op {
+                played.written.insert((*key, value.clone()));
+            }
+        }
+        match commit(db, ops) {
+            Ok(()) => {
+                played.acked = next;
+                played.acked_commits += 1;
+            }
+            Err(e) => {
+                caused_by_the_cut(fs, base, cut_after, &format!("commit {i}"), e);
+                played.cut = Some((i, next));
+                break;
+            }
+        }
+        // A checkpoint changes nothing the database holds, so a cut in
+        // one leaves no commit cut short.
+        if workload.checkpoints.contains(&i) {
+            if let Err(e) = db.checkpoint() {
+                caused_by_the_cut(
+                    fs,
+                    base,
+                    cut_after,
+                    &format!("checkpoint after commit {i}"),
+                    e,
+                );
+                break;
             }
         }
     }
+}
+
+/// Crashes with `crash_seed`, reopens and judges against `played`. Returns
+/// the run and the reopened database, if it could be read.
+fn crash_and_judge(
+    fs: &SimFs,
+    crash_seed: u64,
+    played: Played,
+    zombie: Option<&Model>,
+) -> (Run, Option<Db<SimFs>>, Written) {
     let report = fs.crash(crash_seed);
+    let Played {
+        acked,
+        acked_commits,
+        cut,
+        written,
+    } = played;
+    let cut_model = cut.as_ref().map(|(_, m)| m);
     let reopen = || match Db::open_with(fs.clone(), DIR) {
-        Err(e) => (Verdict::OpenFailed(e.to_string()), None),
+        Err(e) => (Verdict::OpenFailed(e.to_string()), None, None),
         Ok(db) => match read_all(&db) {
-            Err(message) => (Verdict::ReadFailed(message), None),
+            Err(message) => (Verdict::ReadFailed(message), None, None),
             Ok(after) => (
-                judge(&after, &acked, cut.as_ref().map(|(_, m)| m)),
+                judge_with(&after, &acked, cut_model, &written, zombie),
                 Some(after),
+                Some(db),
             ),
         },
     };
     // Nothing is shared with the code that panics but the simulated disk,
     // which a panic leaves whole.
-    let (verdict, after) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(reopen))
+    let (verdict, after, db) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(reopen))
         .unwrap_or_else(|panic| {
             let message = panic
                 .downcast_ref::<String>()
                 .cloned()
                 .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_default();
-            (Verdict::Panicked(message), None)
+            (Verdict::Panicked(message), None, None)
         });
+    let lost_acked = after
+        .as_ref()
+        .map(|after| lost_acknowledged(after, &acked, cut_model))
+        .unwrap_or_default();
     let (cut_commit, cut_state) = cut.unzip();
-    Run {
+    let run = Run {
         acked_commits,
         cut_commit,
         report,
@@ -347,6 +621,79 @@ pub fn run_on(
         acked_state: acked,
         cut_state,
         after,
+        lost_acked,
+    };
+    (run, db, written)
+}
+
+/// The first power cut of [`run_with`] and [`run_twice`].
+fn first_run(
+    workload: &Workload,
+    cut_after: u64,
+    crash_seed: u64,
+    faults: &Faults,
+) -> (Run, Option<Db<SimFs>>, Written, SimFs) {
+    let fs = SimFs::new();
+    fs.set_torn_sector(faults.torn_sector);
+    fs.set_grown_bytes(faults.grown_bytes.clone());
+    if faults.other_db {
+        other_database(&fs, crash_seed);
+    }
+    let base = fs.ops();
+    fs.fail_after(cut_after);
+    let mut played = Played::from(Model::new(), Written::new());
+    match Db::open_with(fs.clone(), DIR) {
+        Err(e) => caused_by_the_cut(&fs, base, cut_after, "creating the database", e),
+        Ok(db) => play(&fs, &db, workload, base, cut_after, &mut played),
+    }
+    let (run, db, written) = crash_and_judge(&fs, crash_seed, played, None);
+    (run, db, written, fs)
+}
+
+/// Opens a new database on a simulated disk with `faults`, cuts the power
+/// after `cut_after` operations, crashes with `crash_seed` and reopens, as
+/// [`run_with`] does. If that kept the promise, commits `more` on the
+/// reopened database, cuts the power `cut_after_2` operations later,
+/// crashes with `crash_seed_2`, reopens and judges again: against what was
+/// acknowledged, and for [`Verdict::Resurrected`] if the first cut commit
+/// was not there after the first crash.
+pub fn run_twice(
+    workload: &Workload,
+    cut_after: u64,
+    crash_seed: u64,
+    more: &Workload,
+    cut_after_2: u64,
+    crash_seed_2: u64,
+    faults: &Faults,
+) -> Twice {
+    let (first, db, written, fs) = first_run(workload, cut_after, crash_seed, faults);
+    let (Some(db), true) = (db, first.verdict.is_intact()) else {
+        return Twice {
+            first,
+            second: None,
+        };
+    };
+    // The first opening judged the cut commit absent: if it comes back,
+    // it is a zombie.
+    let zombie = match first.verdict {
+        Verdict::Intact {
+            cut_commit_landed: false,
+        } => first.cut_state.clone(),
+        _ => None,
+    };
+    let after = first
+        .after
+        .clone()
+        .expect("a run that kept the promise was read");
+    let base = fs.ops();
+    fs.fail_after(cut_after_2);
+    let mut played = Played::from(after, written);
+    play(&fs, &db, more, base, cut_after_2, &mut played);
+    drop(db);
+    let (second, _, _) = crash_and_judge(&fs, crash_seed_2, played, zombie.as_ref());
+    Twice {
+        first,
+        second: Some(second),
     }
 }
 
