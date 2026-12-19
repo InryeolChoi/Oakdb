@@ -10,6 +10,7 @@
 //! `docs/experiments/scripts/bench_concurrent.py` runs the rounds and does
 //! the statistics.
 
+pub mod clone_cost;
 pub mod net;
 pub mod sqlite_server;
 
@@ -22,7 +23,7 @@ use std::sync::{Barrier, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use oakdb::fs::{Fs, FsFile, StdFile, StdFs};
-use oakdb::{Db, Error, Stats, BATCH_SIZE_BUCKETS, MAX_BATCH};
+use oakdb::{Db, Error, Stats, BATCH_SIZE_BUCKETS, MAX_BATCH, WAL_FILE};
 use rusqlite::{Connection, ErrorCode};
 
 /// What is measured: a database and how it is set up (design 0026 Q5-Q8).
@@ -142,6 +143,10 @@ pub struct Config {
     /// Where the keys come from: the same seed gives every system the
     /// same keys.
     pub seed: u64,
+    /// For `oak` and `oak-nosync`, the most commits a batch takes instead
+    /// of [`MAX_BATCH`], for the A/B of the cap (issue #122). `oak-off`
+    /// keeps its batches of one.
+    pub max_batch: Option<usize>,
 }
 
 /// What the engine counted in the window: the difference of two
@@ -180,6 +185,43 @@ impl EngineCounts {
     }
 }
 
+/// How Oakdb's WAL grew during the warm-up and the window, from its size
+/// read every millisecond (issue #122). A sample can miss an append that a
+/// checkpoint empties before the next one, so the numbers are a floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WalGrowth {
+    /// The longest the WAL was seen, in bytes.
+    pub peak_bytes: u64,
+    /// The bytes it was seen to grow by, added up over the samples.
+    pub appended_bytes: u64,
+    /// How many times it was seen to get shorter: checkpoints.
+    pub shrinks: u64,
+    /// Batches the commit thread wrote while it was watched.
+    pub batches: u64,
+}
+
+impl WalGrowth {
+    /// Reads the size of the WAL at `wal` every millisecond until `done`.
+    fn watch(wal: &Path, done: &AtomicBool) -> Self {
+        let mut growth = WalGrowth::default();
+        let mut last = None;
+        while !done.load(Ordering::Acquire) {
+            if let Ok(meta) = std::fs::metadata(wal) {
+                let len = meta.len();
+                growth.peak_bytes = growth.peak_bytes.max(len);
+                match last {
+                    Some(before) if len > before => growth.appended_bytes += len - before,
+                    Some(before) if len < before => growth.shrinks += 1,
+                    _ => {}
+                }
+                last = Some(len);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        growth
+    }
+}
+
 /// What one round measured.
 #[derive(Debug, Clone)]
 pub struct Outcome {
@@ -210,6 +252,8 @@ pub struct Outcome {
     pub engine: Option<EngineCounts>,
     /// For W3, what the counters add up to after the round: one a commit.
     pub hot_sum: Option<u64>,
+    /// For Oakdb's key-value systems, how its WAL grew.
+    pub wal: Option<WalGrowth>,
     /// SQLite's settings as read back from a connection that commits.
     pub pragmas: Vec<(String, String)>,
 }
@@ -222,6 +266,15 @@ impl Outcome {
             0.0
         } else {
             self.commits as f64 / secs
+        }
+    }
+
+    /// The most commits a batch took, for Oakdb's key-value systems.
+    pub fn max_batch(&self) -> Option<usize> {
+        match self.config.system {
+            System::Oak | System::OakNoSync => Some(self.config.max_batch.unwrap_or(MAX_BATCH)),
+            System::OakOff => Some(1),
+            System::OakSql | System::SqliteS1 | System::SqliteS2 | System::SqliteS3 => None,
         }
     }
 
@@ -253,6 +306,9 @@ impl Outcome {
             self.thread_commits_min,
             self.thread_commits_max,
         );
+        if let Some(cap) = self.max_batch() {
+            line += &format!(" max_batch={cap}");
+        }
         if let Some(e) = self.engine {
             let sizes: Vec<String> = e.batch_sizes.iter().map(u64::to_string).collect();
             line += &format!(
@@ -263,6 +319,12 @@ impl Outcome {
                 e.largest_batch,
                 sizes.join("/"),
                 e.wal_write_nanos as f64 / 1e6,
+            );
+        }
+        if let Some(w) = self.wal {
+            line += &format!(
+                " wal_peak={} wal_appended={} wal_shrinks={} wal_batches={}",
+                w.peak_bytes, w.appended_bytes, w.shrinks, w.batches,
             );
         }
         if let Some(sum) = self.hot_sum {
@@ -286,10 +348,11 @@ pub fn run(dir: &Path, config: &Config) -> Outcome {
     let path = dir.join(format!("{}-{}", config.system.name(), std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).expect("make the database's directory");
+    let cap = config.max_batch.unwrap_or(MAX_BATCH);
     let out = match config.system {
-        System::Oak => run_oak(StdFs, &path, config, MAX_BATCH),
+        System::Oak => run_oak(StdFs, &path, config, cap),
         System::OakOff => run_oak(StdFs, &path, config, 1),
-        System::OakNoSync => run_oak(NoSyncFs, &path, config, MAX_BATCH),
+        System::OakNoSync => run_oak(NoSyncFs, &path, config, cap),
         System::OakSql => run_oak_sql(&path, config),
         System::SqliteS1 | System::SqliteS2 | System::SqliteS3 => run_sqlite(&path, config),
     };
@@ -471,6 +534,7 @@ fn outcome(config: &Config, mut counted: Counted, stats: Option<(Stats, Stats)>)
         timeouts: counted.timeouts,
         engine: stats.map(|(before, after)| EngineCounts::between(before, after)),
         hot_sum: None,
+        wal: None,
         pragmas: Vec::new(),
     }
 }
@@ -512,8 +576,22 @@ fn run_oak<F: Fs>(fs: F, path: &Path, config: &Config, max_batch: usize) -> Outc
             }
         }
     };
-    let (counted, stats) = measure(config, transaction, || Some(db.stats()));
+    // The WAL starts empty, so its peak is the workload's, not the last
+    // preload commit's seen before its checkpoint (issue #122).
+    db.checkpoint().expect("checkpoint after the preload");
+    let done = AtomicBool::new(false);
+    let batches_before = db.stats().batches;
+    let ((counted, stats), mut wal) = std::thread::scope(|s| {
+        let watcher = s.spawn(|| WalGrowth::watch(&path.join(WAL_FILE), &done));
+        let measured = measure(config, transaction, || Some(db.stats()));
+        // Release pairs with the watcher's Acquire; the flag guards no
+        // data, so this is only for clarity.
+        done.store(true, Ordering::Release);
+        (measured, watcher.join().expect("the WAL watcher panicked"))
+    });
+    wal.batches = db.stats().batches - batches_before;
     let mut out = outcome(config, counted, stats);
+    out.wal = Some(wal);
     if workload == Workload::Hot {
         let txn = db.begin();
         let sum = (0..HOT_KEYS)

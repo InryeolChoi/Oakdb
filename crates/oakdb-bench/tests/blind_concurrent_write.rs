@@ -27,6 +27,7 @@ fn config(system: System, workload: Workload, threads: usize, window_ms: u64) ->
         window: Duration::from_millis(window_ms),
         preload: 200,
         seed: 7,
+        max_batch: None,
     }
 }
 
