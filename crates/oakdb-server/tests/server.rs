@@ -623,6 +623,10 @@ impl Fs for PanickingFs {
     fn random_u64(&self) -> std::io::Result<u64> {
         self.inner.random_u64()
     }
+
+    fn now_unix_secs(&self) -> u64 {
+        self.inner.now_unix_secs()
+    }
 }
 
 impl FsFile for PanickingFile {

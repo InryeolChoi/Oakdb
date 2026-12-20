@@ -258,3 +258,163 @@ fn a_power_cut_while_appending_loses_no_piece() {
     // Some crash left a piece cut short in front of the whole one.
     assert!(seen.keys().any(|kinds| kinds.len() > 1), "{seen:?}");
 }
+
+/// Reads of the cut file through a [`CountingFs`], shared by its files.
+type Reads = std::sync::Arc<std::sync::atomic::AtomicU64>;
+
+/// A [`SimFs`] that counts reads of the cut file and passes every call on.
+#[derive(Clone)]
+struct CountingFs {
+    inner: SimFs,
+    cut_reads: Reads,
+}
+
+struct CountingFile {
+    inner: <SimFs as Fs>::File,
+    /// The counter, for a handle of the cut file only.
+    cut_reads: Option<Reads>,
+}
+
+impl Fs for CountingFs {
+    type File = CountingFile;
+
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+
+    fn open(&self, path: &Path) -> std::io::Result<CountingFile> {
+        Ok(CountingFile {
+            inner: self.inner.open(path)?,
+            cut_reads: (path.file_name() == Some(CUT_FILE.as_ref()))
+                .then(|| std::sync::Arc::clone(&self.cut_reads)),
+        })
+    }
+
+    fn sync_dir(&self, dir: &Path) -> std::io::Result<()> {
+        self.inner.sync_dir(dir)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.inner.rename(from, to)
+    }
+
+    fn random_u64(&self) -> std::io::Result<u64> {
+        self.inner.random_u64()
+    }
+
+    fn now_unix_secs(&self) -> u64 {
+        self.inner.now_unix_secs()
+    }
+}
+
+impl FsFile for CountingFile {
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+        if let Some(reads) = &self.cut_reads {
+            reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.read_exact_at(buf, offset)
+    }
+
+    fn write_all_at(&self, buf: &[u8], offset: u64) -> std::io::Result<()> {
+        self.inner.write_all_at(buf, offset)
+    }
+
+    fn size(&self) -> std::io::Result<u64> {
+        self.inner.size()
+    }
+
+    fn set_len(&self, len: u64) -> std::io::Result<()> {
+        self.inner.set_len(len)
+    }
+
+    fn try_lock(&self) -> std::io::Result<()> {
+        self.inner.try_lock()
+    }
+
+    fn sync_data(&self) -> std::io::Result<()> {
+        self.inner.sync_data()
+    }
+}
+
+/// Opening appends to the cut file and reads none of it (design 0043),
+/// whether there is a cut file already or not.
+#[test]
+fn opening_reads_the_cut_file_zero_times() {
+    let fs = SimFs::new();
+    closed_with_junk(&fs, &[0xAB; 100]);
+    let counting = CountingFs {
+        inner: fs.clone(),
+        cut_reads: Reads::default(),
+    };
+    drop(Db::open_with(counting.clone(), dir()).unwrap());
+    // Again, with a piece in the cut file now.
+    closed_with_junk(&fs, &[0xCD; 30]);
+    drop(Db::open_with(counting.clone(), dir()).unwrap());
+
+    assert_eq!(parts(&cut(&fs)).len(), 2, "both opens appended");
+    assert_eq!(
+        counting.cut_reads.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+proptest::proptest! {
+    /// `parts` takes any bytes without panicking, and its parts, joined
+    /// back with their headers, are the bytes in order with no gap.
+    #[test]
+    fn parts_never_panics_and_covers_every_byte(
+        bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..2048),
+        pieces in proptest::collection::vec(
+            (proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64), 0usize..80),
+            0..4,
+        ),
+    ) {
+        // Random bytes alone hardly ever hold a header, so real pieces,
+        // some cut short, are mixed in.
+        let mut input = bytes;
+        for (body, keep) in pieces {
+            let whole = whole_piece(&body);
+            let keep = keep.min(whole.len());
+            let at = input.len() / 2;
+            input.splice(at..at, whole[..whole.len() - keep / 2].iter().copied());
+        }
+        let mut joined = Vec::new();
+        for part in parts(&input) {
+            let (at, bytes) = match part {
+                Part::Piece { at, body, .. } => (at, &input[at as usize..at as usize + 64 + body.len()]),
+                Part::Torn { at, bytes, .. } => (at, &input[at as usize..at as usize + 64 + bytes.len()]),
+                Part::Unlabelled { at, bytes } => (at, bytes),
+            };
+            proptest::prop_assert_eq!(at as usize, joined.len());
+            joined.extend_from_slice(bytes);
+        }
+        proptest::prop_assert_eq!(joined, input);
+    }
+}
+
+/// The bytes of a piece of `body`, built by hand from design 0043's layout.
+fn whole_piece(body: &[u8]) -> Vec<u8> {
+    let mut out = b"oakdbcut".to_vec();
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    for field in [7u64, 1, 2, 36, body.len() as u64] {
+        out.extend_from_slice(&field.to_le_bytes());
+    }
+    out.extend_from_slice(&crc32c(body).to_le_bytes());
+    let crc = crc32c(&out);
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+/// CRC-32C, written out so the test does not lean on the crate's.
+fn crc32c(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0x82F6_3B78 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}

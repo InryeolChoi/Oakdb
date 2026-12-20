@@ -88,7 +88,7 @@ WAL_BUGS = [
                                  ("crc = crc32c::crc32c_append(crc, body);", "crc = crc32c::crc32c_append(START, body);")]),
     ("W6 commit: end not moved on", WAL, "end: self.tail.end + bytes.len() as u64,", "end: self.tail.end,"),
     ("W7 replay: bad crc ignored", WAL, "if stored != crc.to_le_bytes() {\n            return Ok(done);", "if false && stored != crc.to_le_bytes() {\n            return Ok(done);"),
-    ("W9 open: cut bytes not kept", DB, "kept.write_all_at(cut, kept.size()?)?;", "let _ = (&kept, cut);"),
+    ("W9 open: cut bytes not kept", DB, "kept.write_all_at(&piece, kept.size()?)?;", "let _ = (&kept, &piece);"),
     ("W10 open: a long WAL with no commit made into a new DB", DB, "None if bytes.len() as u64 > HEADER_LEN + wal::commit_len(1) => {", "None if false => {"),
     ("W11 commit: a commit of nothing written anyway", DB, "if !next.has_dirty() && next.meta() == self.tree.meta() {", "if false {"),
     ("W8 replay: last commit's crc not kept", WAL, "            end: at as u64,\n            crc,", "            end: at as u64,\n            crc: START,"),
