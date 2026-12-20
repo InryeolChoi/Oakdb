@@ -38,7 +38,7 @@ impl Pages {
 
     /// Adds `page` at the end.
     pub(crate) fn push(&mut self, page: Page) {
-        if self.len % CHUNK == 0 {
+        if self.len.is_multiple_of(CHUNK) {
             self.chunks.push(Arc::new(Vec::with_capacity(CHUNK)));
         }
         let last = self.chunks.last_mut().expect("a chunk with room");
