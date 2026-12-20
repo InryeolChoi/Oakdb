@@ -660,8 +660,8 @@ impl Page {
     /// Removes `key` and its value, and says what was removed, or `None`
     /// if `key` was not there.
     ///
-    /// The cell's bytes count as fragmented until a later put compacts the
-    /// page.
+    /// The cell's bytes are zeroed and count as fragmented until a later
+    /// put compacts the page.
     pub(crate) fn delete(&mut self, key: &[u8]) -> Option<Removed> {
         let i = self.search(key).ok()?;
         let removed = match self.overflow_at(i) {
@@ -680,8 +680,13 @@ impl Page {
         }
     }
 
+    /// Takes slot `index` out and zeroes its cell, so a deleted or
+    /// replaced value does not ride along in later copies of the page
+    /// (#121, design 0042). The cell's bytes count as fragmented until a
+    /// compaction joins them to the free space.
     fn remove_slot(&mut self, index: usize) {
-        let (_, len) = self.slot(index);
+        let (offset, len) = self.slot(index);
+        self.buf[offset..offset + len].fill(0);
         let free_start = self.read_u16(FREE_START);
         let slot = slot_pos(index);
         self.buf.copy_within(slot + SLOT_SIZE..free_start, slot);
@@ -885,6 +890,47 @@ mod tests {
         assert_eq!(page.get(b"b"), Some(Value::Inline(&b"22"[..])));
         assert_eq!(page.read_u16(CELL_COUNT), 1);
         assert_eq!(page.read_u16(FRAG_BYTES), 6);
+        Page::from_bytes(page.as_bytes()[..].into()).unwrap();
+    }
+
+    fn holds(page: &Page, needle: &[u8]) -> bool {
+        page.as_bytes().windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn a_deleted_or_replaced_cell_leaves_no_bytes_behind() {
+        let mut page = Page::empty_leaf();
+        page.put(b"keep", b"kept-value").unwrap();
+        page.put(b"gone", b"deleted-secret").unwrap();
+        page.put(b"swap", b"replaced-secret").unwrap();
+
+        page.delete(b"gone").unwrap();
+        page.put(b"swap", b"new").unwrap();
+
+        assert!(!holds(&page, b"deleted-secret"));
+        assert!(!holds(&page, b"replaced-secret"));
+        // The whole cell is zeroed, key included, in this page. Copies of
+        // the key elsewhere, such as a separator in an internal page, are
+        // not: only values are promised (design 0042).
+        assert!(!holds(&page, b"gone"));
+        assert!(holds(&page, b"kept-value"));
+        // Still fragmented, not yet free space: zeroing changes no counts.
+        assert_eq!(
+            page.read_u16(FRAG_BYTES),
+            CELL_HEADER_SIZE * 2 + 4 + 14 + 4 + 15
+        );
+        Page::from_bytes(page.as_bytes()[..].into()).unwrap();
+    }
+
+    #[test]
+    fn a_removed_child_leaves_no_separator_behind() {
+        let mut page = Page::new_internal(1, b"sep-one", 2);
+        page.insert_split_child(1, b"sep-two", 3).unwrap();
+
+        page.remove_child(1);
+
+        assert!(!holds(&page, b"sep-two"));
+        assert!(holds(&page, b"sep-one"));
         Page::from_bytes(page.as_bytes()[..].into()).unwrap();
     }
 
