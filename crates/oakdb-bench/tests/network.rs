@@ -615,10 +615,19 @@ fn the_schedulers_view_of_this_process_is_read() {
         "{grew:?} {}",
         cpu_after - cpu_before
     );
-    assert!(
-        after.runnable_ns >= before.runnable_ns,
-        "{before:?} {after:?}"
-    );
+    // `runnable_ns` alone need not go up (issue #142; see its doc). On
+    // macOS, though, it is `ri_runnable_time` less the CPU time with the
+    // difference cut at 0, so adding the CPU time back gives the larger of
+    // the two counts, and both only grow. That holds however the two were
+    // read. Linux's sum loses a thread that ends, so nothing of the kind
+    // is checked there. Neither this nor net.rs's unit test of the
+    // subtraction checks the units `ri_runnable_time` is turned into.
+    if cfg!(target_os = "macos") {
+        assert!(
+            after.runnable_ns + after.cpu_ns >= before.runnable_ns + before.cpu_ns,
+            "{before:?} {after:?}"
+        );
+    }
     if cfg!(target_os = "macos") {
         let p = grew.pcore_cpu_ns.expect("macOS says it");
         assert!(p <= grew.cpu_ns + grew.cpu_ns / 20, "{grew:?}");
