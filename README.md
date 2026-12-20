@@ -35,11 +35,11 @@ Rust 1.89 이상. macOS와 Linux에서 돈다(Windows는 범위 밖).
 | 하는 일 | 명령 |
 |---|---|
 | 빌드 (서버 실행 파일 포함) | `cargo build --release` |
-| 모든 테스트 | `cargo test --all` |
-| CI와 같은 검사 | `cargo fmt --all --check` 그리고 `cargo clippy --all-targets -- -D warnings` |
+| 워크스페이스 테스트 | `cargo test --all` |
+| 기본 서식·린트 검사 | `cargo fmt --all --check` 그리고 `cargo clippy --all-targets -- -D warnings` |
 | 심은 버그를 검사기가 찾는지 | `cargo test -p oakdb --features planted-bugs --test planted_bugs` |
 
-GitHub Actions([`ci.yml`](.github/workflows/ci.yml))가 push마다 Ubuntu와 macOS에서 위 명령과 loom 검증(커밋 대기열의 스레드 순서를 전부 돌려 보기), 작은 네트워크 벤치마크를 돌린다.
+GitHub Actions는 push와 PR마다 x86-64 Linux, ARM64 Linux, ARM64 macOS에서 서식 검사, clippy, 워크스페이스·심은 버그 테스트, 심을 버그 패턴 검사, 네트워크 벤치마크 스모크 테스트를 돌린다. 같은 환경에서 loom으로 클라이언트 2개와 스레드 선점 최대 2회의 커밋 대기열 모형을 검증한다. [CI 워크플로](.github/workflows/ci.yml)
 
 ## 엔진을 라이브러리로 쓰기
 
@@ -104,13 +104,13 @@ SELECT * FROM fruit WHERE id >= 1;
 (2 rows)
 ```
 
-자주 쓰는 옵션 (전체는 `oakdb --help`):
+자주 쓰는 옵션은 아래 표에 있다. 전체 목록은 `target/release/oakdb --help`로 확인한다.
 
 | 옵션 | 뜻 | 기본값 |
 |---|---|---|
 | `--data <dir>` | DB 디렉터리 (필수) | — |
 | `--port <n>` | TCP 포트, 0이면 빈 포트 아무거나 | 7878 |
-| `--allow <ip 또는 cidr>` | 이 IPv4 주소·대역의 접속을 받음. 여러 번 쓸 수 있음. 하나라도 있으면 모든 IPv4 주소에서 듣고, 목록 밖은 거절 | 없음 (루프백만) |
+| `--allow <ip 또는 cidr>` | 이 IPv4 주소·대역의 접속을 받음. 여러 번 쓸 수 있고 루프백은 항상 허용. 루프백 밖 항목이 있으면 `0.0.0.0`에서 듣고, 그 외에는 `127.0.0.1`에서 들음 | 없음 (루프백만) |
 | `--allow-file <file>` | 위와 같은 목록을 파일에서, 한 줄에 하나 | — |
 | `--io thread\|async` | 접속마다 스레드 하나, 또는 tokio 일꾼 몇 개가 작업으로 처리 | `thread` |
 | `--async-workers <n>` | `--io async`의 일꾼 스레드 수 | CPU 코어 수 |
@@ -120,7 +120,7 @@ SELECT * FROM fruit WHERE id >= 1;
 | `cli --host <host> --port <n>` | CLI가 붙을 서버 | 127.0.0.1, 7878 |
 
 - **종료**: SIGINT(Ctrl-C)나 SIGTERM을 받으면 새 접속을 막고, 돌던 문장에 답하고, 체크포인트를 한 뒤 끝난다. 두 번 보내면 바로 멈춘다.
-- 예: `oakdb serve --data ./mydb --port 7979 --io async --allow 192.168.0.0/24` 은 `0.0.0.0:7979`에서 듣고, 루프백과 `192.168.0.x`만 받는다.
+- 예를 들어 `target/release/oakdb serve --data ./mydb --port 7979 --io async --allow 192.168.0.0/24`는 `0.0.0.0:7979`에서 듣고, 루프백과 `192.168.0.x`만 받는다.
 
 ## 보장
 
@@ -137,7 +137,7 @@ SELECT * FROM fruit WHERE id >= 1;
 | 한계 | 무엇 | 근거 |
 |---|---|---|
 | **DB는 RAM에 들어가야 한다** | 열 때 데이터 파일의 모든 페이지를 메모리에 올리고, 닫을 때까지 디스크에서 다시 읽지 않는다. 페이지 캐시가 없다 | [ADR 0011](docs/adr/0011-whole-database-in-memory.md) |
-| **다시 열기 시간이 DB 크기에 비례한다** | 열기가 데이터 파일 전체를 읽는다. Mac M3에서 10MiB 36ms, 1GiB 318ms, 4GiB 2.6초, Linux 러너 1GiB 550ms ([벤치마크 0020](docs/benchmarks/0020-tree-clone-cost.md) H5). [벤치마크 0021](docs/benchmarks/0021-chunked-tree.md)에서는 Mac 4GiB 열기가 약 3.7초였다. 요구는 **4GiB를 5초 안에** 다시 여는 것이고, 넘는 날 페이지 캐시를 시작한다 | [#154](https://github.com/InryeolChoi/Oakdb/issues/154), ADR 0011 |
+| **DB가 클수록 다시 열기 시간이 늘어난다** | 열기가 데이터 파일 전체를 읽는다. Mac M3에서 10MiB 36ms, 1GiB 318ms, 4GiB 2.6초, Linux 러너 1GiB 550ms ([벤치마크 0020](docs/benchmarks/0020-tree-clone-cost.md) H5). 목표는 **Mac에서 벤치마크 0020 방식으로 4GiB를 5초 안에** 다시 여는 것이다. 조각 트리 적용 후 같은 부팅에서 파일 캐시의 도움을 받아 잰 12회 중앙값은 3.56초(2.99~4.07초)다. 이 조건에서 5초를 넘으면 페이지 캐시 설계를 시작한다 | [#154](https://github.com/InryeolChoi/Oakdb/issues/154), [ADR 0011](docs/adr/0011-whole-database-in-memory.md) |
 | **SQL 범위** | 표 하나 단위의 `CREATE TABLE`(기본 키 필수), `INSERT`, `SELECT ... WHERE`(기본 키 조회·범위·단순 조건), `UPDATE`, `DELETE`, `BEGIN`/`COMMIT`/`ROLLBACK`. 열 타입은 `INTEGER`, `TEXT`, `BLOB`이고 값은 `NULL`일 수 있다. 지원하지 않는 SQL은 분명한 오류를 낸다 | 스펙 [#12](https://github.com/InryeolChoi/Oakdb/issues/12) |
 | **범위 밖** | JOIN, 보조 인덱스, 집계 함수, 서브쿼리, 직렬화 가능 격리, 복제·분산, PostgreSQL 통신 규칙 호환, 사용자 인증과 권한, document·vector 모델, Windows | 스펙 #12 |
 
@@ -149,14 +149,14 @@ SELECT * FROM fruit WHERE id >= 1;
 
 | 무엇 | 결과 | 기계 | 근거 |
 |---|---|---|---|
-| 16스레드 동시 쓰기, Oakdb ÷ SQLite (스레드마다 연결, WAL + `synchronous=FULL`) | **6.91배** (448.6 → 3,100.5 커밋/초, 95% CI [6.65, 7.33]) | Mac M3 | [0010](docs/benchmarks/0010-concurrent-writes.md) H1 |
+| 16스레드 동시 쓰기, Oakdb ÷ SQLite (스레드마다 연결, WAL + `synchronous=FULL`, `fullfsync=1`, `checkpoint_fullfsync=1`) | **6.91배** (448.6 → 3,100.5 커밋/초, 95% CI [6.65, 7.33]) | Mac M3 | [0010](docs/benchmarks/0010-concurrent-writes.md) H1 |
 | 같은 비교, SQLite 연결 하나를 `Mutex`로 나눠 씀 | **7.06배** (437.9 → 3,089.5, CI [6.70, 7.40]) | Mac M3 | 0010 H1 |
 | 그룹 커밋 켬 ÷ 끔, 16스레드 | **8.39배** (385.5 → 3,234.7, CI [8.18, 9.28]) | Mac M3 | 0010 H2 |
 | 같은 두 비교, 16스레드 | Oakdb ÷ SQLite **3.2배**, 켬 ÷ 끔 **6.6배** | Ubuntu 러너 | 0010 |
 | 네트워크 64클라이언트 자동 커밋 INSERT, Oakdb ÷ SQLite (같은 서버 뒤) | **21.1배** (474 → 10,005 요청/초, CI [20.5, 21.8]) | Mac M3 | [0013](docs/benchmarks/0013-network-clients.md) H4 |
 | 네트워크에서 그룹 커밋: 1명 → 64명 | **26.2배** (416 → 10,890 요청/초) | Mac M3 | 0013 H2 |
 | 접속 64 → 512에서 읽기 처리량 | **0.969배** (196,884 → 190,839/초). 512 접속까지 스레드가 병목이 아님 | Mac M3 | 0013 H3 |
-| 조각 벡터 트리 뒤 초당 커밋, 1GiB DB 1스레드 | 282 → **5,129** | Linux 러너 | [0021](docs/benchmarks/0021-chunked-tree.md) |
+| 조각 벡터 트리 뒤 초당 커밋, 1GiB DB 1스레드 | 282 → **5,129** (러너가 달라 sync도 322 → 141µs로 줄었음) | Linux 러너 | [0021](docs/benchmarks/0021-chunked-tree.md) |
 | 같은 변경, 4GiB DB 1스레드 | 135 → **332** (2.5배) | Mac M3 | 0021 |
 
 1스레드에서는 Linux 러너의 SQLite가 2.3배 빠르다(커밋 스레드로 넘기는 왕복 비용, 0010). 그룹 커밋은 기다리는 사람이 있어야 이득이다.

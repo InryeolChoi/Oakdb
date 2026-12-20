@@ -35,11 +35,11 @@ Rust 1.89 or later. Runs on macOS and Linux (Windows is out of scope).
 | To | Run |
 |---|---|
 | Build (server binary included) | `cargo build --release` |
-| Run every test | `cargo test --all` |
-| Run the same checks as CI | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` |
+| Run the workspace tests | `cargo test --all` |
+| Check formatting and run Clippy | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` |
 | See the history checker catch planted bugs | `cargo test -p oakdb --features planted-bugs --test planted_bugs` |
 
-GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) runs these on Ubuntu and macOS on every push, together with loom (which tries every order the commit queue's threads can take) and a small network benchmark.
+On each push and pull request, GitHub Actions runs formatting checks, Clippy, workspace and planted-bug tests, a check for planted-bug patterns, and a network benchmark smoke test on x86-64 Linux, ARM64 Linux, and ARM64 macOS. On the same runners, loom checks a commit-queue model with two clients and at most two thread preemptions. [CI workflow](.github/workflows/ci.yml)
 
 ## Using the engine as a library
 
@@ -104,13 +104,13 @@ SELECT * FROM fruit WHERE id >= 1;
 (2 rows)
 ```
 
-Common flags (`oakdb --help` lists them all):
+The table lists common flags. Run `target/release/oakdb --help` for the full list.
 
 | Flag | Meaning | Default |
 |---|---|---|
 | `--data <dir>` | Database directory (required) | — |
 | `--port <n>` | TCP port, 0 for any free one | 7878 |
-| `--allow <ip or cidr>` | Let clients from this IPv4 address or block in; repeatable. With any entry, the server listens on every IPv4 address and turns away clients not on the list | none (loopback only) |
+| `--allow <ip or cidr>` | Allow connections from this IPv4 address or range. Repeatable. Loopback is always allowed. An entry outside loopback makes the server listen on `0.0.0.0`. Otherwise it listens on `127.0.0.1` | none (loopback only) |
 | `--allow-file <file>` | The same list from a file, one entry per line | — |
 | `--io thread\|async` | A thread per connection, or tasks on a few tokio worker threads | `thread` |
 | `--async-workers <n>` | Worker threads for `--io async` | one per CPU core |
@@ -120,7 +120,7 @@ Common flags (`oakdb --help` lists them all):
 | `cli --host <host> --port <n>` | The server the CLI connects to | 127.0.0.1, 7878 |
 
 - **Shutdown**: on SIGINT (Ctrl-C) or SIGTERM the server refuses new connections, answers the statements still running, checkpoints and exits. A second signal stops it at once.
-- Example: `oakdb serve --data ./mydb --port 7979 --io async --allow 192.168.0.0/24` listens on `0.0.0.0:7979` and lets in loopback and `192.168.0.x` only.
+- For example, `target/release/oakdb serve --data ./mydb --port 7979 --io async --allow 192.168.0.0/24` listens on `0.0.0.0:7979` and lets in loopback and `192.168.0.x` only.
 
 ## Guarantees
 
@@ -137,7 +137,7 @@ Common flags (`oakdb --help` lists them all):
 | Limit | What | Source |
 |---|---|---|
 | **The database must fit in RAM** | Opening reads every page of the data file into memory, and pages are never read from disk again until close. There is no page cache | [ADR 0011](docs/adr/0011-whole-database-in-memory.md) |
-| **Reopen time grows with database size** | Opening reads the whole data file. On the Mac M3: 10 MiB 36 ms, 1 GiB 318 ms, 4 GiB 2.6 s; Linux runner 1 GiB 550 ms ([benchmark 0020](docs/benchmarks/0020-tree-clone-cost.md) H5). [Benchmark 0021](docs/benchmarks/0021-chunked-tree.md) saw about 3.7 s for 4 GiB on the Mac. The requirement is to **reopen 4 GiB within 5 s**; past that, work on a page cache starts | [#154](https://github.com/InryeolChoi/Oakdb/issues/154), ADR 0011 |
+| **Reopen time grows with database size** | Opening reads the whole data file. On the Mac M3: 10 MiB 36 ms, 1 GiB 318 ms, 4 GiB 2.6 s; Linux runner 1 GiB 550 ms ([benchmark 0020](docs/benchmarks/0020-tree-clone-cost.md) H5). The target is to **reopen 4 GiB within 5 s on a Mac using the benchmark 0020 procedure**. After the chunked-tree change, 12 opens in the same boot benefited from the OS file cache and took a median of 3.56 s (2.99–4.07 s). Page-cache design starts if reopening exceeds 5 s under those conditions | [#154](https://github.com/InryeolChoi/Oakdb/issues/154), [ADR 0011](docs/adr/0011-whole-database-in-memory.md) |
 | **SQL scope** | Single-table `CREATE TABLE` (primary key required), `INSERT`, `SELECT ... WHERE` (primary key lookup, range, simple conditions), `UPDATE`, `DELETE`, `BEGIN`/`COMMIT`/`ROLLBACK`. Column types `INTEGER`, `TEXT`, `BLOB`; values may be `NULL`. Unsupported SQL gets a clear error | Spec [#12](https://github.com/InryeolChoi/Oakdb/issues/12) |
 | **Out of scope** | JOIN, secondary indexes, aggregate functions, subqueries, serializable isolation, replication and distribution, PostgreSQL wire compatibility, user authentication and permissions, document and vector models, Windows | Spec #12 |
 
@@ -149,14 +149,14 @@ Every number is copied as is from its source document. "Mac M3" is an Apple M3 w
 
 | What | Result | Machine | Source |
 |---|---|---|---|
-| 16 threads writing, Oakdb ÷ SQLite (a connection per thread, WAL + `synchronous=FULL`) | **6.91×** (448.6 → 3,100.5 commits/s, 95% CI [6.65, 7.33]) | Mac M3 | [0010](docs/benchmarks/0010-concurrent-writes.md) H1 |
+| 16 threads writing, Oakdb ÷ SQLite (a connection per thread, WAL + `synchronous=FULL`, `fullfsync=1`, `checkpoint_fullfsync=1`) | **6.91×** (448.6 → 3,100.5 commits/s, 95% CI [6.65, 7.33]) | Mac M3 | [0010](docs/benchmarks/0010-concurrent-writes.md) H1 |
 | Same, one SQLite connection shared behind a `Mutex` | **7.06×** (437.9 → 3,089.5, CI [6.70, 7.40]) | Mac M3 | 0010 H1 |
 | Group commit on ÷ off, 16 threads | **8.39×** (385.5 → 3,234.7, CI [8.18, 9.28]) | Mac M3 | 0010 H2 |
 | The same two, 16 threads | Oakdb ÷ SQLite **3.2×**, on ÷ off **6.6×** | Ubuntu runner | 0010 |
 | Over the network, 64 clients, autocommit INSERT, Oakdb ÷ SQLite (behind the same server) | **21.1×** (474 → 10,005 requests/s, CI [20.5, 21.8]) | Mac M3 | [0013](docs/benchmarks/0013-network-clients.md) H4 |
 | Group commit over the network: 1 → 64 clients | **26.2×** (416 → 10,890 requests/s) | Mac M3 | 0013 H2 |
 | Read throughput, 64 → 512 connections | **0.969×** (196,884 → 190,839/s): threads are not the bottleneck up to 512 connections | Mac M3 | 0013 H3 |
-| Commits/s after the chunked tree, 1 GiB database, 1 thread | 282 → **5,129** | Linux runner | [0021](docs/benchmarks/0021-chunked-tree.md) |
+| Commits/s after the chunked tree, 1 GiB database, 1 thread | 282 → **5,129** (sync also fell from 322 to 141 µs on a different runner) | Linux runner | [0021](docs/benchmarks/0021-chunked-tree.md) |
 | Same change, 4 GiB database, 1 thread | 135 → **332** (2.5×) | Mac M3 | 0021 |
 
 With a single thread, SQLite is 2.3× faster on the Linux runner (the round trip to the commit thread, 0010). Group commit pays off only when others are waiting.
