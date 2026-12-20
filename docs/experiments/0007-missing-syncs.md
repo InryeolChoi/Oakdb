@@ -9,6 +9,8 @@
 python3 docs/experiments/scripts/mutants.py engine
 ```
 
+> **2026-12 덧붙임 (#143):** WAL(#22)이 들어온 뒤로 새 DB 만들기와 커밋은 데이터 파일에 제자리 쓰기를 하지 않는다. 그래서 E1~E4가 지우던 sync는 더 없고, 네 변이는 은퇴시켰다(`ENGINE_BUGS`는 비었다). 같은 자리의 sync는 지금 W1(커밋 뒤 WAL sync), K4·W3·K5(새 WAL의 데이터·디렉터리 sync), C1·C2(체크포인트의 메타 칸 앞뒤 sync)가 지운다.
+
 | 테스트 묶음 | 무엇 |
 |---|---|
 | 진짜 디스크 통합 테스트 | `single_page`, `delete_and_overwrite`, `split`, `multi_level`, `scan`, `overflow`, `checksum` |

@@ -22,6 +22,10 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      # Every mutant's pattern still matches the code exactly once, so a
+      # change that moves code it targets fails here instead of leaving
+      # mutants that plant nothing (#143). Patterns only: no tests run.
+      - run: python3 docs/experiments/scripts/mutants.py check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo clippy -p oakdb --all-targets --features planted-bugs -- -D warnings
       # The engine alone, without bench-knobs: in the workspace builds above
