@@ -16,7 +16,7 @@ use crate::page::Page;
 /// Pages per chunk, as a power of two.
 const CHUNK_SHIFT: u32 = 8;
 /// Pages per chunk.
-pub(crate) const CHUNK: usize = 1 << CHUNK_SHIFT;
+const CHUNK: usize = 1 << CHUNK_SHIFT;
 
 /// A list of pages, numbered from 0, that clones in O(len / [`CHUNK`]).
 #[derive(Clone, Default)]
@@ -32,8 +32,8 @@ impl Pages {
 
     /// Page `i`. Panics if there is none, as indexing a `Vec` does.
     pub(crate) fn get(&self, i: usize) -> &Page {
-        assert!(i < self.len, "page {i} of {}", self.len);
-        &self.chunks[i >> CHUNK_SHIFT][i & (CHUNK - 1)]
+        let (chunk, at) = self.locate(i);
+        &self.chunks[chunk][at]
     }
 
     /// Adds `page` at the end.
@@ -60,8 +60,15 @@ impl Pages {
 
     /// Where page `i` is kept, in a chunk no clone shares.
     fn slot(&mut self, i: usize) -> &mut Arc<Page> {
+        let (chunk, at) = self.locate(i);
+        &mut Arc::make_mut(&mut self.chunks[chunk])[at]
+    }
+
+    /// The chunk page `i` is in and its place there. Checks `i` against
+    /// the length, not the chunks: the last chunk has room past it.
+    fn locate(&self, i: usize) -> (usize, usize) {
         assert!(i < self.len, "page {i} of {}", self.len);
-        &mut Arc::make_mut(&mut self.chunks[i >> CHUNK_SHIFT])[i & (CHUNK - 1)]
+        (i >> CHUNK_SHIFT, i & (CHUNK - 1))
     }
 }
 
@@ -106,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "page 256 of 256")]
     fn a_page_past_the_end_panics() {
         numbered(CHUNK).get(CHUNK);
     }
