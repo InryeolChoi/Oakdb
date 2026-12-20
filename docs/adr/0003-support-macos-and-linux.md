@@ -16,3 +16,8 @@ Oakdb는 macOS와 Linux 양쪽에서 빌드되고, 테스트를 통과하고, �
 - **신호는 `sigwait`, 두 OS가 같은 코드**: SIGINT·SIGTERM을 `pthread_sigmask`로 막고(`Db::open`보다, 즉 커밋 스레드보다 먼저) 전용 스레드가 `sigwait`로 받는다. POSIX라 macOS·Linux가 같고 `libc`만 쓴다. Linux의 `signalfd`, macOS의 `kqueue EVFILT_SIGNAL`은 쓰지 않는다. 신호 코드는 `#[cfg(unix)]`.
 - **macOS의 논블로킹 상속**: 논블로킹 listener에서 `accept`한 소켓이 macOS에서는 논블로킹을 물려받는다(Linux는 아님). 종료 때 대기열을 비우는 곳에서 받은 소켓마다 `set_nonblocking(false)`를 부른다. 안 그러면 macOS에서만 `0x49` 뒤의 기다림(linger)이 바로 끝나 연결이 리셋될 수 있다.
 - **listen 소켓의 `shutdown()`은 쓰지 않는다**: 잠든 `accept`를 깨우는 동작이 두 OS에서 다르다. 대신 자기 자신에게 루프백으로 접속해 깨운다.
+
+## 구현 메모 (#156 ARM64 Linux CI)
+
+- x86-64 Linux와 ARM64 macOS에 ARM64 Linux(`ubuntu-24.04-arm`)를 더했다. 세 환경에서 전체 테스트와 loom 모형을 실행한다.
+- ARM64 Linux에서는 Linux의 `fdatasync` 경로를 ARM64에서 검증한다. 디스크 기록 방식과 내구성 약속은 ADR의 기존 결정을 따른다.
