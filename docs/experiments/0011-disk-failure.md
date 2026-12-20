@@ -74,7 +74,7 @@ python3 docs/experiments/scripts/ab_versions.py b4ce9e1 <rev> 10 200
 | F1 커밋 실패가 엔진을 안 멈춤 | `every_request_after_a_failure_…`, 커밋 훑기 |
 | F2 커밋 실패가 `Io`로 보임 | `a_failed_wal_sync_makes_the_commit_unknown` 외 |
 | F3·F4 자동 정리 실패가 커밋을 `Err`로 / 엔진을 안 멈춤 | `a_commit_whose_checkpoint_fails_is_kept_…` |
-| F5 커밋이 잠금 **뒤에** 멈춤을 확인하지 않음 | `every_request_after_a_failure_…` (실패 전에 시작한 트랜잭션) |
+| F5 커밋이 잠금 **뒤에** 멈춤을 확인하지 않음 | `commits_waiting_behind_a_failed_commit_write_nothing` (`commit_thread.rs`: 실패 전에 보내 큐에서 기다리던 커밋). 커밋 스레드(#27) 뒤로 F5는 `commit_batch` 맨 앞의 확인을 빼며, `every_request_after_a_failure_…`는 더 이 변이를 잡지 못한다(#143) |
 | F6~F11 빈 커밋·get·put·delete·scan·정리가 멈춤을 확인하지 않음 | `a_failed_checkpoint_stops_the_engine`, 훑기 테스트들 |
 | F12 멈춤 원인을 잃음 | `every_request_after_a_failure_…` |
 | S1 실패가 끝나지 않음 · S2 셈이 안 줄어듦 · S4 실패한 호출을 셈 | `sim_fs.rs`의 새 테스트, 훑기 테스트 |
