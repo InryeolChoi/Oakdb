@@ -303,7 +303,8 @@ impl<F: Fs> Monitor<F> {
             .unwrap_or_default()
     }
 
-    /// Connections being served now, each on its own thread.
+    /// Connections being served now: the seats taken, on either I/O
+    /// model (a thread each, or a tokio task each).
     pub fn connections(&self) -> usize {
         self.shared
             .upgrade()

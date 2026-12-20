@@ -4,13 +4,16 @@
 Run from the repository root:
 
     python3 docs/experiments/scripts/mutants.py sim      # 20 bugs in SimFs
-    python3 docs/experiments/scripts/mutants.py engine   # experiment 0007
+    python3 docs/experiments/scripts/mutants.py engine   # experiment 0007 (retired, #143)
     python3 docs/experiments/scripts/mutants.py wal      # experiment 0009
     python3 docs/experiments/scripts/mutants.py checkpoint  # experiment 0010
     python3 docs/experiments/scripts/mutants.py failure  # experiment 0011
     python3 docs/experiments/scripts/mutants.py cache    # experiment 0013
     python3 docs/experiments/scripts/mutants.py stale    # experiment 0031
     python3 docs/experiments/scripts/mutants.py check [mode...]  # patterns match once
+
+CI runs `check`, so a pattern that stops matching fails the build (#143).
+`check` only matches patterns; it does not compile the mutants.
 
 A bug is one replacement, or a list of them for a bug that spans places.
 
@@ -61,19 +64,24 @@ SIM_BUGS = [
     ]),
 ]
 
-ENGINE_BUGS = [
-    ("E1 new DB: no directory sync", "        file.sync_data()?;\n        fs.sync_dir(dir)?;", "        file.sync_data()?;\n        let _ = (fs, dir);"),
-    ("E2 new DB: no data sync", "        file.sync_data()?;\n        fs.sync_dir(dir)?;", "        fs.sync_dir(dir)?;"),
-    ("E3 commit: no sync before meta", "            write_page(file, page_no, next.page(page_no).as_bytes())?;\n        }\n        file.sync_data()?;", "            write_page(file, page_no, next.page(page_no).as_bytes())?;\n        }"),
-    ("E4 commit: no sync after meta", "            write_meta(file, next.meta())?;\n            file.sync_data()?;", "            write_meta(file, next.meta())?;"),
-]
+# Retired (#143). E1 to E4 removed syncs from the engine before the WAL
+# (experiment 0007), when a new database and every commit wrote pages and
+# the meta page into the data file in place. Since the WAL (#22) neither
+# does: a new database is its first commit in the WAL, and a commit only
+# appends to the WAL. The same syncs live on elsewhere, each with its own
+# mutant: the WAL's sync after a commit (W1), the new WAL's data sync
+# (K4) and directory sync (W3, K5), and the checkpoint's syncs around the
+# meta slot (C1, C2).
+ENGINE_BUGS = []
 
 # Engine bugs of the WAL (#22), each in db.rs or wal.rs.
 WAL_BUGS = [
     ("W1 commit: no sync", WAL, "        self.file.write_all_at(&bytes, self.tail.end)?;\n        self.file.sync_data()?;", "        self.file.write_all_at(&bytes, self.tail.end)?;"),
     # Since #59 opening writes a new WAL of the whole commits only and
     # renames it in; W2 and W3 plant the same bugs there.
-    ("W2 open: tail not cut off", DB, "                (whole, tail, in_wal)", "                (&bytes[..], tail, in_wal)"),
+    # Since #140 the kept commits are chained again under a new header, so
+    # W2 puts the cut bytes back after them.
+    ("W2 open: tail not cut off", DB, "let (kept, crc) = wal::rechain(header, &whole[HEADER_LEN as usize..]);", "let (mut kept, crc) = wal::rechain(header, &whole[HEADER_LEN as usize..]); kept.extend_from_slice(cut);"),
     ("W3 open: no directory sync", WAL, "    fs.sync_dir(dir)?;\n    Ok(file)", "    Ok(file)"),
     ("W4 replay: pages applied without a commit", WAL, "pending.push((u64_at(PAGE_NO_AT), Box::new(image)));", "done.pages.insert(u64_at(PAGE_NO_AT), Box::new(image));"),
     ("W5 crc not chained", WAL, [("let crc = crc32c::crc32c_append(prev, &out[start..]);", "let crc = crc32c::crc32c_append(START, &out[start..]); let _ = prev;"),
@@ -82,7 +90,7 @@ WAL_BUGS = [
     ("W7 replay: bad crc ignored", WAL, "if stored != crc.to_le_bytes() {\n            return Ok(done);", "if false && stored != crc.to_le_bytes() {\n            return Ok(done);"),
     ("W9 open: cut bytes not kept", DB, "kept.write_all_at(cut, kept.size()?)?;", "let _ = (&kept, cut);"),
     ("W10 open: a long WAL with no commit made into a new DB", DB, "None if bytes.len() as u64 > HEADER_LEN + wal::commit_len(1) => {", "None if false => {"),
-    ("W11 commit: a commit of nothing written anyway", DB, "if next.has_dirty() || next.meta() != tree.meta() {", "if true {"),
+    ("W11 commit: a commit of nothing written anyway", DB, "if !next.has_dirty() && next.meta() == self.tree.meta() {", "if false {"),
     ("W8 replay: last commit's crc not kept", WAL, "            end: at as u64,\n            crc,", "            end: at as u64,\n            crc: START,"),
 ]
 WAL_TESTS = ["--lib", "--test", "wal", "--test", "crash", "--test", "sim_fs"]
@@ -101,10 +109,10 @@ CHECKPOINT_BUGS = [
     ("C7 open: a WAL of an older checkpoint replayed", DB, "if after == slot.checkpoint => {", "if after <= slot.checkpoint => {"),
     ("C8 open: a WAL newer than every slot not refused", DB, "if after > slot.checkpoint => {", "if false && after > slot.checkpoint => {"),
     ("C9 open: a first checkpoint cut short not recovered", DB, "(Err(Error::Corrupt(_)), Some(0)) if wal_has_commit =>", "(Err(Error::Corrupt(_)), Some(0)) if false =>"),
-    ("C10 replay: header not checked", WAL, "if header != encode_header(checkpoint).0 {", "if false {"),
+    ("C10 replay: header not checked", WAL, "(header.encode().0 == *bytes).then_some(header)", "Some(header)"),
     ("C11 replay: chain does not start from the header", WAL, "let (mut at, mut crc) = (HEADER, done.tail.crc);", "let (mut at, mut crc) = (HEADER, START);"),
-    ("C12 checkpoint: a failure does not stop the engine", DB, ".inspect_err(|e| self.stop(e))", ""),
-    ("C13 commit: never checkpoints", DB, "if wal.len() > CHECKPOINT_AFTER {", "if false {"),
+    ("C12 checkpoint: a failure does not stop the engine", DB, ".inspect_err(|e| self.shared.stop(e))", ""),
+    ("C13 commit: never checkpoints", DB, "if self.wal.len() > CHECKPOINT_AFTER {", "if false {"),
     ("C14 open: data file length not checked", DB, "if u128::from(size) < pages_len(slot.meta.page_count) {", "if false {"),
     ("C15 checkpoint: runs with nothing to move", CKPT, "    if !wal.has_commits() {\n        return Ok(());\n    }\n", ""),
     # After the review of PR #55.
@@ -118,17 +126,26 @@ CHECKPOINT_TESTS = WAL_TESTS + [a for t in ["checkpoint", "checksum", "overflow"
 # Engine bugs of stopping after a disk failure (#24), and SimFs bugs of
 # failing one call with the power on.
 FAILURE_BUGS = [
-    ("F1 commit: a failed WAL write does not stop the engine", DB, "                self.db.stop(&e);\n                return Err(e);", "                return Err(e);"),
+    # Since the commit thread (#27) and group commit (#28), F1 to F11 plant
+    # the same bugs in Committer and TxnOn.
+    ("F1 commit: a failed WAL write does not stop the engine", DB, "            self.shared.stop(&e);\n            e\n        })?;", "            e\n        })?;"),
     ("F2 commit: a failed WAL write reports Io, not OutcomeUnknown", DB, "let e = Error::OutcomeUnknown(Arc::new(e));", "let e = Error::Io(Arc::new(e));"),
-    ("F3 commit: a failed checkpoint after it reports Err", DB, "                self.db.stop(&e);\n            }\n        }\n        Ok(())", "                self.db.stop(&e);\n                return Err(e);\n            }\n        }\n        Ok(())"),
-    ("F4 commit: a failed checkpoint after it does not stop the engine", DB, "                self.db.stop(&e);\n            }\n        }\n        Ok(())", "                let _ = e;\n            }\n        }\n        Ok(())"),
-    ("F5 commit: the stop not checked holding the lock", DB, "        self.db.check_running()?;\n        let mut next = Tree::clone(&tree);", "        let mut next = Tree::clone(&tree);"),
-    ("F6 commit of nothing: the stop not checked", DB, "return self.db.check_running();", "return Ok(());"),
-    ("F7 get: the stop not checked", DB, "-> Result<Option<Vec<u8>>> {\n        self.db.check_running()?;", "-> Result<Option<Vec<u8>>> {"),
-    ("F8 put: the stop not checked", DB, "value: &[u8]) -> Result<()> {\n        self.db.check_running()?;", "value: &[u8]) -> Result<()> {"),
-    ("F9 delete: the stop not checked", DB, "pub fn delete(&mut self, key: &[u8]) -> Result<()> {\n        self.db.check_running()?;", "pub fn delete(&mut self, key: &[u8]) -> Result<()> {"),
-    ("F10 scan: the stop not checked", DB, "        if let Err(e) = self.db.check_running() {\n            return Scan::stopped(tree, e);\n        }\n", ""),
-    ("F11 checkpoint: the stop not checked", DB, "        self.check_running()?;\n        checkpoint::run", "        checkpoint::run"),
+    # Commits are answered before the checkpoint since design 0021 G6; F3
+    # checkpoints first and answers the stop it may leave.
+    ("F3 commit: a failed checkpoint after it reports Err", DB, [
+        ("            for &at in &passed {\n                batch[at].answer(Ok(()));\n            }\n        }\n        answer_later(batch, later);",
+         "            self.checkpoint_if_due();\n            let outcome = self.shared.check_running();\n            for &at in &passed {\n                batch[at].answer(outcome.clone());\n            }\n        }\n        answer_later(batch, later);"),
+        ("        self.checkpoint_if_due();\n    }", "    }"),
+    ]),
+    ("F4 commit: a failed checkpoint after it does not stop the engine", DB, "                self.shared.stop(&e);\n            }\n        }\n    }", "                let _ = e;\n            }\n        }\n    }"),
+    ("F5 commit: the stop not checked holding the lock", DB, "        if let Err(e) = self.shared.check_running() {\n            for waiting in batch {\n                waiting.answer(Err(e.clone()));\n            }\n            return;\n        }\n", ""),
+    ("F6 commit of nothing: the stop not checked", DB, "        if let Err(e) = db.check_running() {\n            return CommitTicket::ready(Err(e));\n        }\n        if self.writes.is_empty() {\n            return CommitTicket::ready(Ok(()));\n        }\n",
+     "        if self.writes.is_empty() {\n            return CommitTicket::ready(Ok(()));\n        }\n        if let Err(e) = db.check_running() {\n            return CommitTicket::ready(Err(e));\n        }\n"),
+    ("F7 get: the stop not checked", DB, "-> Result<Option<Vec<u8>>> {\n        self.db.db().check_running()?;", "-> Result<Option<Vec<u8>>> {"),
+    ("F8 put: the stop not checked", DB, "value: &[u8]) -> Result<()> {\n        self.db.db().check_running()?;", "value: &[u8]) -> Result<()> {"),
+    ("F9 delete: the stop not checked", DB, "pub fn delete(&mut self, key: &[u8]) -> Result<()> {\n        self.db.db().check_running()?;", "pub fn delete(&mut self, key: &[u8]) -> Result<()> {"),
+    ("F10 scan: the stop not checked", DB, "        if let Err(e) = self.db.db().check_running() {\n            return Scan::stopped(tree, e);\n        }\n", ""),
+    ("F11 checkpoint: the stop not checked", DB, "        self.shared.check_running()?;\n        checkpoint::run", "        checkpoint::run"),
     ("F12 stop: the cause is not kept", DB, "Some(cause) => Err(Error::Stopped(Arc::clone(cause))),", "Some(_) => Err(Error::Stopped(Arc::new(Error::AlreadyOpen))),"),
     ("S1 SimFs: a failure never ends", SIM, "            self.fail_once_left = None;\n            return Err(Fault::DiskFailed);", "            self.fail_once_left = Some(0);\n            return Err(Fault::DiskFailed);"),
     ("S2 SimFs: the countdown never moves", SIM, "&mut self.fail_once_left {\n            *left -= 1;", "&mut self.fail_once_left {\n            let _ = left;"),
@@ -141,7 +158,8 @@ FAILURE_BUGS = [
     ("S6 SimFs: a failure gives no OS error code", SIM, "io::Error::from_raw_os_error(libc::EIO)", "io::Error::other(\"the disk failed\")"),
     ("F13 stop: the cause is a flattened copy (S6, P5)", DB, "let _ = self.stopped.set(Arc::new(cause.clone()));", "let _ = self.stopped.set(Arc::new(Error::from(std::io::Error::other(cause.to_string()))));"),
 ]
-FAILURE_TESTS = CHECKPOINT_TESTS
+# commit_thread catches F5: a commit queued before a failure (#143).
+FAILURE_TESTS = CHECKPOINT_TESTS + ["--test", "commit_thread"]
 
 # Engine bugs of trusting the page cache when opening (#59), and SimFs
 # bugs of a failed sync that forgets, a torn sector that is garbled, and
@@ -158,7 +176,7 @@ CACHE_BUGS = [
     ("K5 open: the directory not synced after the rename", WAL, "    fs.sync_dir(dir)?;\n    Ok(file)", "    Ok(file)"),
     ("K6 open: the meta slot written again after the new WAL", DB, [
         ("        if let Some(slot) = base {\n" + SLOT_AGAIN + "        }\n", ""),
-        ("        let mut wal = Wal::new(wal_file, tail, checkpoint, in_wal);\n", "        if let Some(slot) = base {\n" + SLOT_AGAIN + "        }\n        let mut wal = Wal::new(wal_file, tail, checkpoint, in_wal);\n"),
+        ("        let mut wal = Wal::new(wal_file, tail, header, in_wal);\n", "        let mut wal = Wal::new(wal_file, tail, header, in_wal);\n        if let Some(slot) = base {\n" + SLOT_AGAIN + "        }\n"),
     ]),
     ("K7 open: a new WAL file left longer than what was written", WAL, "    file.set_len(len)?;\n", ""),
     ("K8 SimFs: a sync saves what reads see", SIM, [
@@ -282,6 +300,8 @@ def main():
     if which == "failure":
         return engine(FAILURE_BUGS, FAILURE_TESTS, "disk failure, checkpoint, WAL, crash and sim tests")
     path, bugs = (SIM, SIM_BUGS) if which == "sim" else (DB, ENGINE_BUGS)
+    if not bugs:
+        return print("engine: retired (#143), see docs/experiments/0007-missing-syncs.md")
     original = open(path).read()
     try:
         for name, *change in bugs:

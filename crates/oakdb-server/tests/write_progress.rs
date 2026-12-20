@@ -5,8 +5,8 @@
 //! not by what the system calls "room to write".
 //!
 //! - a client that never reads is cut within a second of the limit;
-//! - a client that drips its reads, under 64 KiB per limit, is cut too:
-//!   a byte now and then is no longer progress;
+//! - a client that drips its reads, under 64 KiB per limit, is cut too,
+//!   within two limits: a byte now and then is no longer progress;
 //! - a client that reads slowly but steadily, well over 64 KiB per limit,
 //!   keeps going.
 
@@ -197,9 +197,24 @@ fn a_client_that_drips_under_64_kib_per_limit_is_cut() {
     let cut = connections_become(&monitor, 0, limit * 3 + answer + SLACK) - asked;
     eprintln!("cut after {cut:?} (limit {limit:?}, answer {answer:?})");
     assert!(cut >= limit, "cut after {cut:?}, before the limit {limit:?}");
+    // A dripping client is cut by two limits, not one (design 0035's
+    // correction, issue #127; protocol.md 2-2): the system may take
+    // 64 KiB or more at once while the client's buffer fills, and that is
+    // progress, so the clock starts once more. #127 saw it with the
+    // client's buffer fixed at 64 KiB; under load (issue #147) it came
+    // with the system's default buffer too: 220 KiB taken at 1.66 s, and
+    // the cut 2.0 s after that last progress, at 3.77 s. Why the system
+    // takes that much then (a window it grows?) is a guess, not measured.
+    // The tick did not wake late: every cut came within 40 ms of a limit
+    // after the last progress.
+    //
+    // This bound catches only a late restart: last progress after about
+    // limit + SLACK + answer. Early restarts pass however many there are
+    // (at 0.5 s and 1.0 s, the cut at 3.0 s). Before #105 the connection
+    // stayed, so it still tells a trickle from progress.
     assert!(
-        cut <= limit + SLACK + answer,
-        "cut after {cut:?}: more than {SLACK:?} past the limit {limit:?} \
+        cut <= limit * 2 + SLACK + answer,
+        "cut after {cut:?}: more than {SLACK:?} past two limits of {limit:?} \
          (the answer itself takes {answer:?})"
     );
     // What the buffers still hold would take minutes to drip.
