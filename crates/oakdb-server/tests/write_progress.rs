@@ -5,8 +5,8 @@
 //! not by what the system calls "room to write".
 //!
 //! - a client that never reads is cut within a second of the limit;
-//! - a client that drips its reads, under 64 KiB per limit, is cut too:
-//!   a byte now and then is no longer progress;
+//! - a client that drips its reads, under 64 KiB per limit, is cut too,
+//!   within two limits: a byte now and then is no longer progress;
 //! - a client that reads slowly but steadily, well over 64 KiB per limit,
 //!   keeps going.
 
@@ -197,9 +197,18 @@ fn a_client_that_drips_under_64_kib_per_limit_is_cut() {
     let cut = connections_become(&monitor, 0, limit * 3 + answer + SLACK) - asked;
     eprintln!("cut after {cut:?} (limit {limit:?}, answer {answer:?})");
     assert!(cut >= limit, "cut after {cut:?}, before the limit {limit:?}");
+    // A dripping client is cut by two limits, not one (design 0035's
+    // correction, issue #127; protocol.md 2-2): while its buffer fills,
+    // the system may take 64 KiB or more at once, as it grows the
+    // client's window, and that is progress, so the clock starts once
+    // more. Under load (issue #147) the system took 220 KiB at 1.66 s and
+    // the cut came 2.0 s after that, at 3.77 s; it is not the tick waking
+    // late, which was within 40 ms of the last progress in every run. A
+    // second start would fail this bound, and before #105 the connection
+    // stayed, so the bound still tells a trickle from progress.
     assert!(
-        cut <= limit + SLACK + answer,
-        "cut after {cut:?}: more than {SLACK:?} past the limit {limit:?} \
+        cut <= limit * 2 + SLACK + answer,
+        "cut after {cut:?}: more than {SLACK:?} past two limits of {limit:?} \
          (the answer itself takes {answer:?})"
     );
     // What the buffers still hold would take minutes to drip.
