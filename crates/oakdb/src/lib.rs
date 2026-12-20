@@ -13,6 +13,7 @@ mod error;
 pub mod fs;
 mod meta;
 mod page;
+mod pages;
 mod planted;
 mod sync;
 mod ticket;
