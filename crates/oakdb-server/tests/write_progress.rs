@@ -198,14 +198,20 @@ fn a_client_that_drips_under_64_kib_per_limit_is_cut() {
     eprintln!("cut after {cut:?} (limit {limit:?}, answer {answer:?})");
     assert!(cut >= limit, "cut after {cut:?}, before the limit {limit:?}");
     // A dripping client is cut by two limits, not one (design 0035's
-    // correction, issue #127; protocol.md 2-2): while its buffer fills,
-    // the system may take 64 KiB or more at once, as it grows the
-    // client's window, and that is progress, so the clock starts once
-    // more. Under load (issue #147) the system took 220 KiB at 1.66 s and
-    // the cut came 2.0 s after that, at 3.77 s; it is not the tick waking
-    // late, which was within 40 ms of the last progress in every run. A
-    // second start would fail this bound, and before #105 the connection
-    // stayed, so the bound still tells a trickle from progress.
+    // correction, issue #127; protocol.md 2-2): the system may take
+    // 64 KiB or more at once while the client's buffer fills, and that is
+    // progress, so the clock starts once more. #127 saw it with the
+    // client's buffer fixed at 64 KiB; under load (issue #147) it came
+    // with the system's default buffer too: 220 KiB taken at 1.66 s, and
+    // the cut 2.0 s after that last progress, at 3.77 s. Why the system
+    // takes that much then (a window it grows?) is a guess, not measured.
+    // The tick did not wake late: every cut came within 40 ms of a limit
+    // after the last progress.
+    //
+    // This bound catches only a late restart: last progress after about
+    // limit + SLACK + answer. Early restarts pass however many there are
+    // (at 0.5 s and 1.0 s, the cut at 3.0 s). Before #105 the connection
+    // stayed, so it still tells a trickle from progress.
     assert!(
         cut <= limit * 2 + SLACK + answer,
         "cut after {cut:?}: more than {SLACK:?} past two limits of {limit:?} \
