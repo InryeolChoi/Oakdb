@@ -1,0 +1,9 @@
+# commit=bae5404457ef1b44b019246b6a9f6327a2b1ee1d os=macOS-27.0.1-arm64-arm-64bit-Mach-O cpu=Apple_M3 power=Now drawing from 'AC Power' started=2026-12-20 12:43:53 +0900
+# size=1024 load1=2.04 gate_wait_s=0
+size=1024 filled rows=756000 pages=262447 fill_s=35.7 load1=2.40
+size=1024 round=0 threads=1 pages=262447 db_mib=1025.2 open_ms=400.0 batches=397 clones=397 clone_us_per_batch=6.7 sync_us_per_batch=7474.7 ratio=0.001 commits=396 per_second=132.0 p99_us=16871.8 probe_pages=262445 probe_clone_us=1.0 probe_drop_us=0.8 load1=2.40
+size=1024 round=0 threads=64 pages=262447 db_mib=1025.2 open_ms=327.7 batches=508 clones=508 clone_us_per_batch=4.2 sync_us_per_batch=3051.1 ratio=0.001 commits=29772 per_second=9924.0 p99_us=47055.2 probe_pages=262445 probe_clone_us=1.1 probe_drop_us=0.7 load1=2.37
+size=1024 round=1 threads=64 pages=262551 db_mib=1025.6 open_ms=318.9 batches=487 clones=487 clone_us_per_batch=4.3 sync_us_per_batch=3129.9 ratio=0.001 commits=29427 per_second=9809.0 p99_us=46137.0 probe_pages=262549 probe_clone_us=0.8 probe_drop_us=0.7 load1=2.50
+size=1024 round=1 threads=1 pages=263093 db_mib=1027.7 open_ms=325.4 batches=1219 clones=1219 clone_us_per_batch=6.2 sync_us_per_batch=2351.5 ratio=0.003 commits=1220 per_second=406.7 p99_us=4694.8 probe_pages=263091 probe_clone_us=0.8 probe_drop_us=0.7 load1=2.54
+size=1024 round=2 threads=1 pages=263116 db_mib=1027.8 open_ms=308.3 batches=1335 clones=1335 clone_us_per_batch=6.3 sync_us_per_batch=2142.7 ratio=0.003 commits=1337 per_second=445.7 p99_us=4428.0 probe_pages=263114 probe_clone_us=0.8 probe_drop_us=0.7 load1=2.54
+size=1024 round=2 threads=64 pages=263147 db_mib=1027.9 open_ms=305.4 batches=483 clones=483 clone_us_per_batch=4.4 sync_us_per_batch=3184.1 ratio=0.001 commits=28859 per_second=9619.7 p99_us=45965.8 probe_pages=263145 probe_clone_us=1.0 probe_drop_us=0.7 load1=2.65

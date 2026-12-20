@@ -5,18 +5,19 @@
 //! fall out of use (an emptied leaf, a replaced value's overflow pages) go
 //! on the free list, and new pages come from there before the file grows.
 //!
-//! The whole file is kept in memory. Pages are shared with [`Arc`], so a
-//! commit can clone the tree cheaply, change its copy, and copy only the
-//! pages it touches.
+//! The whole file is kept in memory. Pages are shared with [`Arc`], in
+//! chunks that are shared too ([`Pages`]), so a commit can clone the tree
+//! in O(pages / chunk), change its copy, and copy only the pages it touches
+//! and their chunks.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Bound;
-use std::sync::Arc;
 
 use crate::error::{corrupt, Result, MAX_ENTRY_LEN};
 use crate::meta::Meta;
 use crate::page::{Full, Kind, OverflowRef, Page, Removed, Value, OVERFLOW_DATA};
+use crate::pages::Pages;
 
 /// Page number of the first tree page. Pages 0 and 1 hold the meta slots.
 pub(crate) const FIRST_PAGE: u64 = 2;
@@ -26,7 +27,7 @@ pub(crate) struct Tree {
     root: u64,
     /// Every page of the file, page number [`FIRST_PAGE`] first: tree
     /// pages, overflow pages and free pages.
-    pages: Vec<Arc<Page>>,
+    pages: Pages,
     /// The first page of the free list, which each free page continues.
     free_head: Option<u64>,
     free_count: u64,
@@ -39,7 +40,7 @@ impl Tree {
     pub(crate) fn new() -> Self {
         let mut tree = Tree {
             root: FIRST_PAGE,
-            pages: Vec::new(),
+            pages: Pages::default(),
             free_head: None,
             free_count: 0,
             dirty: BTreeSet::new(),
@@ -55,8 +56,8 @@ impl Tree {
     /// a page that is still in use.
     pub(crate) fn load(meta: Meta, mut read: impl FnMut(u64) -> Result<Page>) -> Result<Self> {
         let pages = (FIRST_PAGE..meta.page_count)
-            .map(|page_no| read(page_no).map(Arc::new))
-            .collect::<Result<_>>()?;
+            .map(&mut read)
+            .collect::<Result<Pages>>()?;
         let tree = Tree {
             root: meta.root_page,
             pages,
@@ -78,7 +79,7 @@ impl Tree {
     }
 
     pub(crate) fn page(&self, page_no: u64) -> &Page {
-        &self.pages[(page_no - FIRST_PAGE) as usize]
+        self.pages.get((page_no - FIRST_PAGE) as usize)
     }
 
     /// Whether any page changed since the last [`Tree::take_dirty`].
@@ -325,7 +326,7 @@ impl Tree {
     /// Adds `page` at the end of the file and returns its page number.
     fn push(&mut self, page: Page) -> u64 {
         let page_no = FIRST_PAGE + self.pages.len() as u64;
-        self.pages.push(Arc::new(page));
+        self.pages.push(page);
         self.dirty.insert(page_no);
         page_no
     }
@@ -354,13 +355,13 @@ impl Tree {
     /// old page keeps it.
     fn set(&mut self, page_no: u64, page: Page) {
         self.dirty.insert(page_no);
-        self.pages[(page_no - FIRST_PAGE) as usize] = Arc::new(page);
+        self.pages.set((page_no - FIRST_PAGE) as usize, page);
     }
 
     /// The page to change, copied first if a committed tree shares it.
     fn page_mut(&mut self, page_no: u64) -> &mut Page {
         self.dirty.insert(page_no);
-        Arc::make_mut(&mut self.pages[(page_no - FIRST_PAGE) as usize])
+        self.pages.get_mut((page_no - FIRST_PAGE) as usize)
     }
 
     /// Checks that every page of the file has exactly one use, so none is
