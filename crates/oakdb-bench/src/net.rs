@@ -778,9 +778,11 @@ pub struct SchedUsage {
     /// Time its threads were ready to run but waited for a core, in ns:
     /// macOS's `ri_runnable_time` less the CPU time (it counts running
     /// too), Linux's run delay in `schedstat`. Not a running count: a
-    /// later reading can be smaller (issue #142), as macOS's two counts
-    /// are not read at the same instant and Linux's sum loses threads that
-    /// ended, so [`SchedUsage::since`] gives 0 then.
+    /// later reading can be smaller (issue #142), and [`SchedUsage::since`]
+    /// gives 0 then. Linux's sum loses threads that ended; why macOS's
+    /// difference shrinks is not known for sure (the CPU time may count
+    /// the running slice before `ri_runnable_time` does). On macOS
+    /// `runnable_ns + cpu_ns`, the larger of the two counts, only grows.
     pub runnable_ns: u64,
     /// CPU time on performance cores, in ns (macOS's `ri_user_ptime` and
     /// `ri_system_ptime`); `None` where cores are all alike.
