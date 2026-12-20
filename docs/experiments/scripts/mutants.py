@@ -13,6 +13,7 @@ Run from the repository root:
     python3 docs/experiments/scripts/mutants.py check [mode...]  # patterns match once
 
 CI runs `check`, so a pattern that stops matching fails the build (#143).
+`check` only matches patterns; it does not compile the mutants.
 
 A bug is one replacement, or a list of them for a bug that spans places.
 
@@ -157,7 +158,8 @@ FAILURE_BUGS = [
     ("S6 SimFs: a failure gives no OS error code", SIM, "io::Error::from_raw_os_error(libc::EIO)", "io::Error::other(\"the disk failed\")"),
     ("F13 stop: the cause is a flattened copy (S6, P5)", DB, "let _ = self.stopped.set(Arc::new(cause.clone()));", "let _ = self.stopped.set(Arc::new(Error::from(std::io::Error::other(cause.to_string()))));"),
 ]
-FAILURE_TESTS = CHECKPOINT_TESTS
+# commit_thread catches F5: a commit queued before a failure (#143).
+FAILURE_TESTS = CHECKPOINT_TESTS + ["--test", "commit_thread"]
 
 # Engine bugs of trusting the page cache when opening (#59), and SimFs
 # bugs of a failed sync that forgets, a torn sector that is garbled, and
@@ -298,6 +300,8 @@ def main():
     if which == "failure":
         return engine(FAILURE_BUGS, FAILURE_TESTS, "disk failure, checkpoint, WAL, crash and sim tests")
     path, bugs = (SIM, SIM_BUGS) if which == "sim" else (DB, ENGINE_BUGS)
+    if not bugs:
+        return print("engine: retired (#143), see docs/experiments/0007-missing-syncs.md")
     original = open(path).read()
     try:
         for name, *change in bugs:
