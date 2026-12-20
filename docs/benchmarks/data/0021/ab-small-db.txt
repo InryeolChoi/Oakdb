@@ -1,0 +1,7 @@
+A = origin/main, B = HEAD, 20 rounds of 500 commits, per-round mean (reopen: time to open)
+A/B                    overwrite       A   3006.4 us  B   2959.2 us  B/A 0.984 [0.965, 1.035]  U=204 z=0.11 p=9.14e-01
+A/A (control)          overwrite       A   2839.6 us  B   2938.4 us  B/A 1.035 [0.958, 1.128]  U=127 z=-1.97 p=4.83e-02
+A/B                    grow            A   3054.4 us  B   3079.5 us  B/A 1.008 [0.992, 1.019]  U=168 z=-0.87 p=3.87e-01
+A/A (control)          grow            A   4494.6 us  B   4550.5 us  B/A 1.012 [0.856, 1.077]  U=164 z=-0.97 p=3.30e-01
+A/B                    threads_tput:64 A   8841.4 c/s  B   8714.2 c/s  B/A 0.986 [0.960, 1.010]  U=262 z=1.68 p=9.35e-02
+A/A (control)          threads_tput:64 A   9059.6 c/s  B   9057.7 c/s  B/A 1.000 [0.987, 1.016]  U=186 z=-0.38 p=7.05e-01
