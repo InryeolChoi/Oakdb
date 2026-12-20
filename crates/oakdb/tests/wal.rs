@@ -204,6 +204,15 @@ const HEADER_LEN: u64 = 36;
 /// commit, one page record for its empty leaf and a commit record.
 const CREATE_LEN: u64 = HEADER_LEN + 4109 + 37;
 
+/// The bytes of the one piece in the cut file `bytes`, after its header
+/// (#124, design 0043).
+fn cut_body(bytes: &[u8]) -> Vec<u8> {
+    match &oakdb::cut::parts(bytes)[..] {
+        [oakdb::cut::Part::Piece { body, .. }] => body.to_vec(),
+        other => panic!("the cut file holds one piece, not {other:?}"),
+    }
+}
+
 fn contents(fs: &SimFs, path: &Path) -> Vec<u8> {
     let file = fs.open(path).unwrap();
     let mut buf = vec![0; file.size().unwrap() as usize];
@@ -227,7 +236,7 @@ fn what_is_cut_off_the_wal_is_kept_in_the_cut_file() {
 
     assert_eq!(get(&db, b"b"), None);
     assert_eq!(wal_size(&fs), after_a);
-    assert_eq!(contents(&fs, &dir().join(CUT_FILE)), tail);
+    assert_eq!(cut_body(&contents(&fs, &dir().join(CUT_FILE))), tail);
 }
 
 #[test]
@@ -244,7 +253,7 @@ fn the_cut_file_survives_a_crash() {
         fs.crash(seed);
 
         assert_eq!(
-            contents(&fs, &dir().join(CUT_FILE)),
+            cut_body(&contents(&fs, &dir().join(CUT_FILE))),
             [0xAB; 100],
             "seed {seed}"
         );

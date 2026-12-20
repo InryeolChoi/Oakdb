@@ -23,9 +23,10 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use oakdb::cut::{parts, Part};
 use oakdb::fs::sim::{CrashReport, Grain, GrownBytes, Landing, SimFs, Stale, StaleFrom};
 use oakdb::fs::{Fs, FsFile};
-use oakdb::{Db, WAL_FILE};
+use oakdb::{Db, CUT_FILE, WAL_FILE};
 
 const DIR: &str = "/oak";
 const OTHER: &str = "/other";
@@ -92,6 +93,14 @@ fn lost_wal(report: &CrashReport, dir: &str) -> bool {
         .any(|w| w.path == wal_of(dir) && w.landing == Landing::Lost)
 }
 
+/// The bytes of the one piece in the cut file `bytes` (design 0043).
+fn cut_piece(bytes: &[u8]) -> Vec<u8> {
+    match &parts(bytes)[..] {
+        [Part::Piece { body, .. }] => body.to_vec(),
+        other => panic!("the cut file holds one piece, not {other:?}"),
+    }
+}
+
 /// The first crash seed for which `scenario` returns something: it plays
 /// the case from scratch and returns `None` if the crash did not land the
 /// way the case needs.
@@ -128,7 +137,7 @@ fn refused<P>(
         assert_eq!(get(&db, "k1").as_deref(), Some("one"), "seed {seed}");
         assert_eq!(get(&db, "k2"), None, "seed {seed}: old bytes were replayed");
         drop(db);
-        Some(contents(&fs, &Path::new(DIR).join("oakdb.wal.cut")))
+        Some(cut_piece(&contents(&fs, &Path::new(DIR).join(CUT_FILE))))
     })
 }
 

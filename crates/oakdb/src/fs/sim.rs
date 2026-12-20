@@ -213,6 +213,8 @@ struct Disk {
     /// were drawn; and the same on every new disk, so a test that plays a
     /// case again on a new disk writes the same bytes.
     random: u64,
+    /// What [`Fs::now_unix_secs`] returns ([`SimFs::set_clock`]).
+    clock: u64,
 }
 
 /// What the part of a file past its end on the disk holds when a write
@@ -584,6 +586,13 @@ impl SimFs {
     /// it on before the writes whose blocks should come back.
     pub fn set_grown_bytes(&self, grown_bytes: GrownBytes) {
         self.disk().grown_bytes = grown_bytes;
+    }
+
+    /// Makes [`Fs::now_unix_secs`] return `secs` from now on. It is 0 until
+    /// a test sets it, so a test that does not care writes the same bytes
+    /// every time.
+    pub fn set_clock(&self, secs: u64) {
+        self.disk().clock = secs;
     }
 
     /// How many operations that change the disk have succeeded since the
@@ -1134,6 +1143,11 @@ impl Fs for SimFs {
         let n = rng.next();
         disk.random = rng.0;
         Ok(n)
+    }
+
+    /// The time [`SimFs::set_clock`] set. Not an operation either.
+    fn now_unix_secs(&self) -> u64 {
+        self.disk().clock
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {

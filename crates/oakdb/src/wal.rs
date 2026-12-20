@@ -55,7 +55,7 @@ pub const WAL_FILE: &str = "oakdb.wal";
 
 /// Where opening keeps what it cuts off the WAL, added to the end, so a
 /// commit lost to a damaged record can still be looked at by hand.
-pub(crate) const CUT_FILE: &str = "oakdb.wal.cut";
+pub const CUT_FILE: &str = "oakdb.wal.cut";
 
 /// Where opening writes the WAL it read before renaming it over
 /// [`WAL_FILE`] (design 0014).
