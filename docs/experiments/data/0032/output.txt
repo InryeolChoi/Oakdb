@@ -1,0 +1,22 @@
+$ cargo test -p oakdb --test wal_cut_header -- a_power --nocapture   # E1, 20 seeds x 14 cut points
+cut file parts after the next opening: {"P": 151, "PP": 123, "TP": 4, "UP": 2}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.29s
+
+$ OAKDB_CUT_SEEDS=2000 cargo test --release -p oakdb --test wal_cut_header -- a_power --nocapture   # E2, 2000 seeds x 14 cut points
+cut file parts after the next opening: {"P": 15133, "PP": 12376, "TP": 180, "UP": 311}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 1.92s
+
+$ python3 docs/experiments/scripts/cut_encode.py /tmp/cutdemo && cargo run -p oakdb --example cut_pieces -- /tmp/cutdemo   # E3
+/tmp/cutdemo/oakdb.wal.cut: 412 bytes
+at	kind	time	checkpoint	salt	wal_offset	bytes
+0	unlabelled	-	-	-	-	50
+50	torn	1800000000	0	0x0000000000001234	4182	40 of 100
+154	piece	1800000000	0	0x0000000000001234	4182	100
+318	piece	1800000060	2	0x0000000000005678	36	30
+(each piece and torn piece also has a 64-byte header)
+
+# E4 mutants (applied by hand, reverted after)
+M1 reader skips body_crc        -> cut::tests a_piece_whose_bytes_did_not_land_is_torn, a_torn_piece_is_told_apart... FAILED
+M2 append at offset 0           -> wal_cut_header: two_opens..., a_cut_file_without_headers..., opening_never_reads..., a_power_cut... FAILED
+M3 salt written as 0            -> wal_cut_header: a_cut_tail_gets_a_header and 3 more FAILED
+M4 no sync_data after append    -> wal_cut_header a_power_cut_while_appending_loses_no_piece, wal the_cut_file_survives_a_crash FAILED

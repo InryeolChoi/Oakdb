@@ -8,6 +8,7 @@ mod checkpoint;
 mod checksum;
 mod commit_queue;
 mod conflict;
+pub mod cut;
 mod db;
 mod error;
 pub mod fs;
@@ -30,4 +31,4 @@ pub use error::{Error, Result, MAX_ENTRY_LEN, MAX_KEY_LEN, MAX_VALUE_LEN};
 #[cfg(feature = "planted-bugs")]
 pub use planted::PlantedBug;
 pub use ticket::CommitTicket;
-pub use wal::WAL_FILE;
+pub use wal::{CUT_FILE, WAL_FILE};

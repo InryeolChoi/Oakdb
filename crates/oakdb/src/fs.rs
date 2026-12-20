@@ -43,6 +43,19 @@ pub trait Fs {
     /// record check out again, so every implementation says where its
     /// numbers come from.
     fn random_u64(&self) -> io::Result<u64>;
+
+    /// The time now, in seconds since the unix epoch, for the header of a
+    /// piece of the cut file (design 0043). Only a person reads it, so a
+    /// clock that is wrong or goes back harms nothing; 0 if the clock is
+    /// before 1970. A simulated file system returns a time the test sets.
+    /// An `Fs` that wraps another must forward this call, or the default
+    /// here hides the inner one's clock (a wrapped [`sim::SimFs`] would
+    /// lose its [`sim::SimFs::set_clock`]).
+    fn now_unix_secs(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    }
 }
 
 /// An open file. Reads and writes use explicit offsets so the engine never

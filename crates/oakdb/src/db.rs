@@ -55,6 +55,7 @@ use crate::checkpoint;
 use crate::checksum;
 use crate::commit_queue::{self, Handler, Queue};
 use crate::conflict::RecentWrites;
+use crate::cut;
 use crate::error::{Error, Result, MAX_KEY_LEN, MAX_VALUE_LEN};
 use crate::fs::{Fs, FsFile, StdFs};
 use crate::meta::{Meta, Slot, META_LEN};
@@ -428,12 +429,26 @@ impl<F: Fs> Db<F> {
                 let end = usize::try_from(tail.end).expect("the tail is inside what was read");
                 // What follows the last whole commit was never
                 // acknowledged, or follows a damaged record. Keep it in the
-                // cut file; the new WAL ends at the last whole commit, so
-                // the next one goes right after it.
+                // cut file, with a header saying when and from where
+                // (design 0043); the new WAL ends at the last whole commit,
+                // so the next one goes right after it. The cut file is only
+                // appended to, never read: whatever it holds, old bare
+                // bytes or a piece a power cut tore, opening is the same.
                 let (whole, cut) = bytes.split_at(end);
                 if !cut.is_empty() {
+                    let from = wal_header.expect("a WAL that is replayed has a header");
+                    let piece = cut::piece(
+                        cut::PieceHeader {
+                            time: fs.now_unix_secs(),
+                            checkpoint: from.checkpoint,
+                            salt: from.salt,
+                            wal_offset: tail.end,
+                            len: cut.len() as u64,
+                        },
+                        cut,
+                    );
                     let kept = fs.open(&dir.join(CUT_FILE))?;
-                    kept.write_all_at(cut, kept.size()?)?;
+                    kept.write_all_at(&piece, kept.size()?)?;
                     kept.sync_data()?;
                     fs.sync_dir(dir)?;
                 }
