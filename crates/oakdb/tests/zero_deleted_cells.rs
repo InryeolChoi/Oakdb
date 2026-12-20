@@ -1,5 +1,11 @@
 //! A short value that is deleted or replaced leaves nothing of itself in
 //! the data file or the WAL once a checkpoint has run (#121, design 0042).
+//! A checkpoint empties the WAL, so the WAL checks after closing only
+//! confirm that; `the_leaf_logged_again_after_a_delete_does_not_carry_the_value`
+//! is the one that looks at page copies in the WAL.
+//!
+//! Only values are promised. A deleted key can live on as a separator in
+//! an internal page.
 //!
 //! The promise stops there: the bytes `oakdb.wal.cut` set aside, blocks the
 //! file system freed, and the WAL's older page images before a checkpoint
@@ -44,7 +50,7 @@ fn put_neighbours(db: &Db, count: u32) {
 fn assert_gone_after_close(db: Db, root: &std::path::Path, needle: &[u8], case: &str) {
     db.close().unwrap();
     for name in [DATA_FILE, WAL_FILE] {
-        let file = std::fs::read(root.join(name)).unwrap_or_default();
+        let file = std::fs::read(root.join(name)).unwrap();
         assert!(
             !file.windows(needle.len()).any(|w| w == needle),
             "{name} still holds the old value ({case})"
@@ -154,10 +160,44 @@ fn many_deleted_and_replaced_values_leave_nothing_in_a_multi_level_tree() {
 
     db.close().unwrap();
     for name in [DATA_FILE, WAL_FILE] {
-        let file = std::fs::read(root.path().join(name)).unwrap_or_default();
+        let file = std::fs::read(root.path().join(name)).unwrap();
         assert!(
             !file.windows(9).any(|w| w == b"oak-gone-"),
             "{name} still holds an old value"
         );
+    }
+}
+
+#[test]
+fn the_leaf_logged_again_after_a_delete_does_not_carry_the_value() {
+    // The WAL keeps a full copy of every page a commit changes. Once the
+    // secret is checkpointed and gone from the WAL, every later copy of its
+    // leaf is one made after the delete, so none may hold it. Checked
+    // before any checkpoint, while the copies are still in the WAL.
+    for replace in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let db = Db::open(root.path()).unwrap();
+        put_neighbours(&db, 10);
+        put(&db, b"k", SECRET);
+        db.checkpoint().unwrap();
+
+        if replace {
+            put(&db, b"k", b"replacement-same-len!");
+        } else {
+            delete(&db, b"k");
+        }
+        // Commit to the same leaf again, so it is logged once more.
+        put(&db, b"n00004", b"changed");
+
+        let wal = std::fs::read(root.path().join(WAL_FILE)).unwrap();
+        assert!(
+            wal.windows(b"changed".len()).any(|w| w == b"changed"),
+            "the later commit is in the WAL"
+        );
+        assert!(
+            !wal.windows(SECRET.len()).any(|w| w == SECRET),
+            "a WAL copy of the leaf holds the old value (replace: {replace})"
+        );
+        drop(db);
     }
 }

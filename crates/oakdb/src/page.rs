@@ -909,7 +909,9 @@ mod tests {
 
         assert!(!holds(&page, b"deleted-secret"));
         assert!(!holds(&page, b"replaced-secret"));
-        // The deleted key goes with its value.
+        // The whole cell is zeroed, key included, in this page. Copies of
+        // the key elsewhere, such as a separator in an internal page, are
+        // not: only values are promised (design 0042).
         assert!(!holds(&page, b"gone"));
         assert!(holds(&page, b"kept-value"));
         // Still fragmented, not yet free space: zeroing changes no counts.
