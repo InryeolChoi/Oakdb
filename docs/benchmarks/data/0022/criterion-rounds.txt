@@ -1,0 +1,39 @@
+round version no_sync_median_us (from criterion-two-levels-rounds run, A first each round)
+1 A 8.8400 
+1 B 9.7823 
+2 A 9.2378 
+2 B 8.2172 
+3 A 8.3383 
+3 B 8.2600 
+4 A 8.2260 
+4 B 8.2674 
+5 A 8.2835 
+5 B 8.2209 
+6 A 8.3097 
+6 B 8.2257 
+
+round version no_sync_two_levels_median_us (first try: a shell bug ran A every time, so these six are A only, an A/A spread)
+1 A 7.5288
+2 A 7.5869
+3 A 7.5681
+4 A 7.4959
+5 A 7.6811
+6 A 7.4851
+
+round version no_sync_two_levels_median_us (ABBA)
+1 A 7.6070
+1 B 7.5251
+2 B 7.4878
+2 A 7.6196
+3 A 7.5858
+3 B 7.6000
+4 B 7.7016
+4 A 7.5532
+5 A 7.5731
+5 B 7.5907
+6 B 7.6373
+6 A 7.5168
+7 A 7.5751
+7 B 7.5333
+8 B 7.5183
+8 A 7.5172

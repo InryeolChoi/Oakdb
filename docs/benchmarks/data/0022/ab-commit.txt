@@ -1,0 +1,7 @@
+17:25  up 62 days, 22:33, 2 users, load averages: 4.21 4.43 4.07
+A = origin/main, B = HEAD, 20 rounds of 500 commits, per-round mean (reopen: time to open)
+A/B                    overwrite       A   2827.6 us  B   2863.4 us  B/A 1.013 [0.947, 1.110]  U=162 z=-1.03 p=3.04e-01
+A/A (control)          overwrite       A   3691.1 us  B   3999.7 us  B/A 1.084 [0.849, 1.432]  U=176 z=-0.65 p=5.16e-01
+A/B                    threads_tput:64 A   5664.0 c/s  B   6452.8 c/s  B/A 1.139 [0.249, 3.598]  U=211 z=0.30 p=7.66e-01
+A/A (control)          threads_tput:64 A   8736.5 c/s  B   8903.7 c/s  B/A 1.019 [0.687, 1.345]  U=213 z=0.35 p=7.25e-01
+17:37  up 62 days, 22:45, 2 users, load averages: 4.57 5.23 5.23

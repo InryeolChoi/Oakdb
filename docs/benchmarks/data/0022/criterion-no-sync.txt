@@ -1,0 +1,28 @@
+== A1 (/tmp/oak121-main) 17:38  up 62 days, 22:46, 2 users, load averages: 6.18 5.45 5.30
+commit/no_sync          time:   [9.3109 µs 9.3321 µs 9.3576 µs]
+commit/no_sync_two_levels
+                        time:   [8.4894 µs 9.6130 µs 11.254 µs]
+== B1 (/Users/inchoi/OakDB/.claude/worktrees/agent-ae9c93861126b197f) 17:38  up 62 days, 22:46, 2 users, load averages: 5.50 5.34 5.26
+commit/no_sync          time:   [9.2267 µs 9.2583 µs 9.2973 µs]
+commit/no_sync_two_levels
+                        time:   [11.634 µs 12.352 µs 13.320 µs]
+== A2 (/tmp/oak121-main) 17:38  up 62 days, 22:47, 2 users, load averages: 5.61 5.36 5.27
+commit/no_sync          time:   [8.7987 µs 8.8365 µs 8.8804 µs]
+commit/no_sync_two_levels
+                        time:   [8.1578 µs 8.1961 µs 8.2475 µs]
+== B2 (/Users/inchoi/OakDB/.claude/worktrees/agent-ae9c93861126b197f) 17:39  up 62 days, 22:47, 2 users, load averages: 4.80 5.19 5.21
+commit/no_sync          time:   [8.8143 µs 8.8271 µs 8.8395 µs]
+commit/no_sync_two_levels
+                        time:   [116.44 µs 138.41 µs 159.05 µs]
+== A3 (/tmp/oak121-main) 17:41  up 62 days, 22:49, 2 users, load averages: 4.08 4.75 5.03
+commit/no_sync_two_levels
+                        time:   [7.6644 µs 7.6751 µs 7.6861 µs]
+== B3 (/Users/inchoi/OakDB/.claude/worktrees/agent-ae9c93861126b197f) 17:41  up 62 days, 22:49, 2 users, load averages: 4.22 4.76 5.03
+commit/no_sync_two_levels
+                        time:   [11.346 µs 23.928 µs 39.191 µs]
+== A4 (/tmp/oak121-main) 17:41  up 62 days, 22:49, 2 users, load averages: 4.21 4.72 5.01
+commit/no_sync_two_levels
+                        time:   [11.312 µs 17.251 µs 24.912 µs]
+== B4 (/Users/inchoi/OakDB/.claude/worktrees/agent-ae9c93861126b197f) 17:41  up 62 days, 22:49, 2 users, load averages: 4.35 4.74 5.01
+commit/no_sync_two_levels
+                        time:   [12.806 µs 18.743 µs 27.022 µs]

@@ -1,0 +1,4 @@
+A/B commit/no_sync                 A 8.324 us  B 8.243 us  B/A 0.990 [0.914, 1.084]  p=0.11  n=6/6
+A/A commit/no_sync (A odd vs even) A 8.338 us  B 8.310 us  B/A 0.997 [0.931, 1.115]  p=0.83  n=3/3
+A/B commit/no_sync_two_levels      A 7.574 us  B 7.562 us  B/A 0.998 [0.991, 1.010]  p=0.83  n=8/8
+A/A two_levels (first-try A vs ABBA A) A 7.548 us  B 7.574 us  B/A 1.003 [0.992, 1.012]  p=0.52  n=6/8
