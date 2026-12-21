@@ -71,7 +71,7 @@
 | 쓰기 진전과 시간 제한 | [설계 0035](design/0035-write-progress.md) | [실험 0027](experiments/0027-write-progress.md) | [측정 0018](benchmarks/0018-write-progress.md) | [회고 0036](retros/0036-write-progress.md) | 점 조회 비교와 A/A는 벤치마크 0018 |
 | 큰 결과의 메모리 | [설계 0036](design/0036-big-result-memory.md) | [실험 0025](experiments/0025-big-result-memory.md) | [측정 0017](benchmarks/0017-big-result-memory.md) | [회고 0042](retros/0042-big-result-memory.md) | 메모리 비교와 계측 방법은 벤치마크 0017 |
 | macOS async 꼬리 지연 조사 | [설계 0037](design/0037-async-tail-latency.md) | [실험 0028](experiments/0028-async-tail-macos.md) | [측정 0014](benchmarks/0014-async-server-ab.md) | [회고 0035](retros/0035-async-tail.md) | 대조군과 단계별 진단 결과는 실험 0028 |
-| 300개 접속 테스트의 대기열 | [설계 0020](design/0020-server-first-pass.md) | [실험 0029](experiments/0029-flaky-300-clients.md) | — | — | 성능 A/B는 비해당 · 흔들리는 테스트의 실패율은 전후 비교 [PR #133][p133] |
+| 300개 접속 테스트의 대기열 | [설계 0020](design/0020-server-first-pass.md) | [실험 0029](experiments/0029-flaky-300-clients.md) | — | [회고 0043](retros/0043-concurrent-client-test-backlog.md) | 성능 A/B는 비해당 · 흔들리는 테스트의 실패율은 전후 비교 [PR #133][p133] |
 | 종료 중 임시 포트 고갈 | [설계 0038](design/0038-shutdown-wake.md) | [실험 0030](experiments/0030-shutdown-wake-port-exhaustion.md) | — | [회고 0041](retros/0041-shutdown-wake-port-exhaustion.md) | 비해당 · 종료 가능 여부를 검증했고 평상시 성능 주장은 없음 [PR #134][p134] |
 
 ## 형식·지원 환경과 v1 문서
