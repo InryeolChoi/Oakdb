@@ -225,6 +225,33 @@ mod tests {
         assert_eq!(parts(&[]), vec![]);
     }
 
+    #[test]
+    fn an_intact_body_keeps_an_embedded_header_as_bytes() {
+        let mut body = b"prefix".to_vec();
+        body.extend_from_slice(&piece(header(5), b"inner"));
+        body.extend_from_slice(b"suffix");
+
+        let outer = header(body.len() as u64);
+        let mut bytes = piece(outer, &body);
+        let next_at = bytes.len() as u64;
+        bytes.extend_from_slice(&piece(header(4), b"next"));
+        assert_eq!(
+            parts(&bytes),
+            vec![
+                Part::Piece {
+                    at: 0,
+                    header: outer,
+                    body: &body,
+                },
+                Part::Piece {
+                    at: next_at,
+                    header: header(4),
+                    body: b"next",
+                },
+            ]
+        );
+    }
+
     /// An append cut short, then the next opening's whole piece of the
     /// same tail: two parts, the torn one first.
     #[test]
