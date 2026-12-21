@@ -42,7 +42,7 @@
 | 그룹 커밋 | [설계 0021](design/0021-group-commit.md) | [실험 0015](experiments/0015-group-commit.md) | [측정 0010](benchmarks/0010-concurrent-writes.md) | [회고 0021](retros/0021-group-commit.md) | 초기 A/B와 A/A는 실험 0015, 켬·끔 비교는 벤치마크 0010 |
 | 이력 검사기와 loom | [설계 0024](design/0024-concurrency-verification.md) | [실험 0016](experiments/0016-history-checker.md) · [실험 0017](experiments/0017-loom.md) | — | [회고 0024](retros/0024-concurrency-verification.md) | 비해당 · 이상 이력과 대기열 정확성 검증, 처리량은 별도 측정 [PR #79][p79] |
 | SQLite 대비 동시 쓰기 | [설계 0026](design/0026-concurrent-write-benchmark.md) | — | [측정 0010](benchmarks/0010-concurrent-writes.md) | [회고 0026](retros/0026-concurrent-write-benchmark.md) | 동시 쓰기 비교와 A/A는 벤치마크 0010 |
-| 그룹 커밋 묶음 상한 | [ADR 0007](adr/0007-redo-only-page-image-wal.md) | — | [측정 0019](benchmarks/0019-max-batch.md) | — | 상한별 처리량 비교와 A/A [PR #136][p136] |
+| 그룹 커밋 묶음 상한 | [ADR 0007](adr/0007-redo-only-page-image-wal.md) | — | [측정 0019](benchmarks/0019-max-batch.md) | [회고 0044](retros/0044-group-commit-batch-limit.md) | 상한별 처리량 비교와 A/A [PR #136][p136] |
 | 트리 복제 비용과 조각 벡터 | [ADR 0011](adr/0011-whole-database-in-memory.md) · [설계 0041](design/0041-chunked-tree.md) | — | [측정 0020](benchmarks/0020-tree-clone-cost.md) · [측정 0021](benchmarks/0021-chunked-tree.md) | [회고 0038](retros/0038-chunked-tree.md) | 0020은 크기별 관측 [PR #137][p137]. 작은 DB의 A/B와 A/A는 0021 |
 
 ## SQL
@@ -78,10 +78,10 @@
 
 | 기능 | 설계·ADR | 실험 | 벤치마크 | 회고 | 측정과 A/B |
 |---|---|---|---|---|---|
-| 데이터 파일 형식 | [ADR 0012](adr/0012-data-file-format.md) | — | — | — | 비해당 · 파일 형식 결정 정리 [PR #152][p152] |
-| 재시작 4 GiB 목표 | [ADR 0011](adr/0011-whole-database-in-memory.md) | — | [측정 0020](benchmarks/0020-tree-clone-cost.md) · [측정 0021](benchmarks/0021-chunked-tree.md) | — | 비해당 · 기존 실측을 바탕으로 목표 문서화 [PR #155][p155] |
-| ARM64 Linux CI | [ADR 0003](adr/0003-support-macos-and-linux.md) | — | — | — | 비해당 · 테스트 환경 추가 [PR #158][p158] |
-| 한·영 README와 마감 기록 | [ADR 0004](adr/0004-btree-kv-engine-with-simple-relational-layer.md) | — | — | — | 비해당 · 예제와 기존 측정 정리 [PR #157][p157] |
+| 데이터 파일 형식 | [ADR 0012](adr/0012-data-file-format.md) | — | — | [회고 0045](retros/0045-v1-evidence-closeout.md#데이터-파일-형식) | 비해당 · 파일 형식 결정 정리 [PR #152][p152] |
+| 재시작 4 GiB 목표 | [ADR 0011](adr/0011-whole-database-in-memory.md) | — | [측정 0020](benchmarks/0020-tree-clone-cost.md) · [측정 0021](benchmarks/0021-chunked-tree.md) | [회고 0045](retros/0045-v1-evidence-closeout.md#재시작-시간-목표) | 비해당 · 기존 실측을 바탕으로 목표 문서화 [PR #155][p155] |
+| ARM64 Linux CI | [ADR 0003](adr/0003-support-macos-and-linux.md) | — | — | [회고 0045](retros/0045-v1-evidence-closeout.md#arm64-linux-ci) | 비해당 · 테스트 환경 추가 [PR #158][p158] |
+| 한·영 README와 마감 기록 | [ADR 0004](adr/0004-btree-kv-engine-with-simple-relational-layer.md) | — | — | [회고 0045](retros/0045-v1-evidence-closeout.md#한영-readme와-마감-기록) | 비해당 · 예제와 기존 측정 정리 [PR #157][p157] |
 
 [p40]: https://github.com/InryeolChoi/Oakdb/pull/40
 [p42]: https://github.com/InryeolChoi/Oakdb/pull/42

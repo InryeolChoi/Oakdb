@@ -9,7 +9,7 @@ Oakdb의 디스크 형식에 관한 결정은 지금까지 설계 문서(0001부
 | 파일 하나 = 4KB 페이지의 배열 | 페이지 크기는 4096으로 고정. 메타 페이지에 적고, 다른 크기의 파일은 열지 않는다 | ADR 0008, `page.rs` |
 | 페이지 0·1 = 메타 슬롯 두 개 | 체크포인트가 번갈아 쓴다. 열 때는 체크섬이 맞는 둘 중 회차가 큰 쪽을 쓴다 | ADR 0007, 설계 0011, `meta.rs` |
 | 새 DB의 루트 = 페이지 2 | 처음 만든 DB의 루트 리프는 2번. 루트는 분할로 옮겨 가며, 그때는 메타의 `root_page`가 가리킨다 | 설계 0001, `db.rs` |
-| 모든 정수는 리틀 엔디언 | 데이터 파일, WAL, 메타 모두. 두 OS(ADR 0003)의 CI 기계(x86-64 Linux, ARM64 macOS)가 모두 리틀 엔디언이라 그대로 읽는다. ARM64 Linux는 CI에서 돌려 본 적이 없다 | `page.rs` 7행, `wal.rs` 17행 머리 주석, `meta.rs`의 `to_le_bytes` |
+| 모든 정수는 리틀 엔디언 | 데이터 파일, WAL, 메타 모두. 두 OS(ADR 0003)의 CI 환경인 x86-64 Linux, ARM64 Linux, ARM64 macOS는 모두 리틀 엔디언이다. ARM64 Linux의 전체 테스트와 loom은 [PR #158](https://github.com/InryeolChoi/Oakdb/pull/158)에서 확인했다 | `page.rs` 7행, `wal.rs` 17행 머리 주석, `meta.rs`의 `to_le_bytes` |
 | 맨 앞 4바이트 = CRC-32C | 모든 페이지(메타 포함)는 오프셋 0..4에 체크섬을 둔다. 페이지 번호도 섞는다 | ADR 0008, `checksum.rs` |
 | magic + 형식 버전 | 메타 오프셋 4..12에 `oakdb\0\0\0`, 12..16에 `format_version`(u32). 지금은 **5** | `meta.rs` |
 | 슬롯에 길이 포함 (SQLite와 다름) | 셀 포인터 배열의 칸이 `[offset u16, len u16]` 4바이트다. SQLite는 오프셋만 두고 길이는 셀을 풀어서 안다. 길이를 두면 셀을 해석하지 않고도 정리(compact)와 범위 검사를 할 수 있다 | 연구 0005, `page.rs` |
