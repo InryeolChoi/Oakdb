@@ -259,6 +259,83 @@ fn a_power_cut_while_appending_loses_no_piece() {
     assert!(seen.keys().any(|kinds| kinds.len() > 1), "{seen:?}");
 }
 
+/// The WAL can contain intact commits beyond the first bad record. A
+/// power cut during opening must not lose the evidence of that suffix.
+#[test]
+fn a_cut_during_recovery_keeps_the_suffix_of_a_damaged_wal() {
+    let seed_count =
+        std::env::var("OAKDB_CUT_DAMAGED_SEEDS").map_or(20, |value| value.parse::<u64>().unwrap());
+    assert!(seed_count > 0);
+
+    let damaged_wal = || {
+        let fs = SimFs::new();
+        let db = Db::open_with(fs.clone(), dir()).unwrap();
+        put(&db, b"a", b"1");
+        let after_a = wal(&fs).len();
+        put(&db, b"b", b"2");
+        let after_b = wal(&fs).len();
+        put(&db, b"c", b"3");
+        drop(db);
+
+        let (checkpoint, salt) = wal_checkpoint_and_salt(&fs);
+        let mut original = wal(&fs);
+        assert!(after_a + 20 < after_b && after_b < original.len());
+        let offset = after_a + 20;
+        original[offset] ^= 1;
+        let file = fs.open(&dir().join(WAL_FILE)).unwrap();
+        file.write_all_at(&original[offset..=offset], offset as u64)
+            .unwrap();
+        file.sync_data().unwrap();
+        let suffix = original.split_off(after_a);
+        let expected = PieceHeader {
+            time: 0,
+            checkpoint,
+            salt,
+            wal_offset: after_a as u64,
+            len: suffix.len() as u64,
+        };
+        (fs, expected, suffix)
+    };
+
+    let (fs, _, _) = damaged_wal();
+    let before = fs.ops();
+    drop(Db::open_with(fs.clone(), dir()).unwrap());
+    let opening_ops = fs.ops() - before;
+
+    for after_ops in 0..=opening_ops {
+        for seed in 0..seed_count {
+            let case = format!("cut after {after_ops} opening operations, seed {seed}");
+            let (fs, expected, suffix) = damaged_wal();
+            fs.fail_after(after_ops);
+            let _ = Db::open_with(fs.clone(), dir());
+            fs.crash(seed);
+
+            let db =
+                Db::open_with(fs.clone(), dir()).unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(get(&db, b"a"), Some(b"1".to_vec()), "{case}");
+            assert_eq!(get(&db, b"b"), None, "{case}: damaged commit replayed");
+            assert_eq!(get(&db, b"c"), None, "{case}: replay passed the damage");
+            drop(db);
+            assert_eq!(wal(&fs).len() as u64, expected.wal_offset, "{case}");
+
+            let bytes = cut(&fs);
+            let mut whole = 0;
+            for part in parts(&bytes) {
+                if let Part::Piece { header, body, .. } = part {
+                    assert_eq!(header, expected, "{case}");
+                    assert_eq!(body, suffix, "{case}");
+                    whole += 1;
+                }
+            }
+            assert!(whole > 0, "{case}: no whole copy of the damaged WAL suffix");
+        }
+    }
+    eprintln!(
+        "{} damaged WAL recoveries; {opening_ops} opening operations; {seed_count} seeds per cut",
+        (opening_ops + 1) * seed_count
+    );
+}
+
 /// Sweep both openings separately. The first cut can leave a different
 /// set of writes for the second opening, so measure that opening on the
 /// same first-cut state before sweeping its operations.

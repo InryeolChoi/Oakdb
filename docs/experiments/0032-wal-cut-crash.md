@@ -89,3 +89,24 @@ OAKDB_CUT_TWICE_SEEDS=128 cargo test --locked -p oakdb --test wal_cut_header two
 ```
 
 이 결과는 같은 WAL 꼬리의 복구가 두 번 끊기는 SimFs 모형에 해당한다. 기존의 중복 조각 허용과 디스크 기록 순서는 그대로다.
+
+## E6: WAL 중간 손상과 잘린 조각의 경계 (#164)
+
+E1과 E5는 마지막 커밋 뒤에 임의의 꼬리를 붙였다. E6는 작은 커밋 세 개를 WAL에 기록하고, 가운데 커밋 안의 바이트 하나가 디스크에서 바뀐 상태를 만들었다. 손상 뒤에도 원래 온전한 커밋이 남아 있다. 복구가 WAL을 교체하는 동안 다시 정전돼도 디스크에서 확인하려던 것은 두 가지다.
+
+- 다음 열기는 손상 전에 끝난 첫 커밋까지만 재생한다. 가운데 커밋이나 그 뒤 커밋은 다시 나타나지 않는다.
+- cut 파일에는 첫 커밋이 끝난 위치부터 종전 WAL 끝까지의 바이트가 온전한 조각으로 한 개 이상 남는다. 온전한 조각마다 몸과 원래 WAL의 회차·소금·오프셋을 대조한다.
+
+Mac의 SimFs에서 손상 파일을 처음 여는 동안 디스크 변경은 13회였다. 첫 변경 전과 마지막 변경 직후를 포함한 14곳 전부에 시드를 적용했다.
+
+| 실행 | 시드 | 전체 사례 | 재생·조각 불일치 |
+|---|---|---:|---:|
+| 기본 회귀 시험 | 0~19 | 280 | 0 |
+| 확장 실행 (macOS ARM64, debug) | 0~255 | 3,584 | 0 |
+
+별도 읽기 테스트에서는 완성된 조각을 다른 온전한 조각의 몸에 넣고, 그 뒤에 실제 다음 조각을 붙였다. 읽기는 바깥 조각의 몸을 그대로 돌려주고 실제 다음 조각의 위치에서 다시 시작했다. 여기서는 온전한 몸의 경계를 확인했다. 찢긴 조각의 읽기 규칙은 설계 0043을 따른다.
+
+```sh
+OAKDB_CUT_DAMAGED_SEEDS=256 cargo test --locked -p oakdb --test wal_cut_header a_cut_during_recovery_keeps_the_suffix_of_a_damaged_wal -- --nocapture
+cargo test --locked -p oakdb --lib cut::tests::an_intact_body_keeps_an_embedded_header_as_bytes
+```
