@@ -533,34 +533,37 @@ fn after_the_disk_fails_every_statement_says_the_engine_stopped() {
 #[test]
 fn a_dropped_connection_frees_its_thread_without_harm() {
     let dir = tempfile::tempdir().unwrap();
-    let addr = start(
+    let server = Server::bind(
         Db::open(dir.path()).unwrap(),
         config().with(|c| c.max_connections = 2),
-    );
+    )
+    .unwrap();
+    let addr = server.local_addr();
+    let monitor = server.monitor();
+    thread::spawn(move || server.run());
+
     for i in 0..10 {
         // Half a frame, then gone.
         let mut stream = raw(addr);
         std::io::Write::write_all(&mut stream, &[0, 0, 0, 9, command::QUERY]).unwrap();
         drop(stream);
-        // The seat comes back once the server sees the end; until then the
-        // limit of two may turn a client away.
-        let deadline = Instant::now() + TIMEOUT;
-        let mut client = loop {
-            match Client::connect(addr) {
-                Ok(client) => break client,
-                Err(ClientError::Server {
-                    code: code::TOO_MANY_CONNECTIONS,
-                    ..
-                }) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-                Err(e) => panic!("{e:?}"),
-            }
-        };
+
+        let mut client = connect(addr);
         assert_eq!(
             client
                 .query(&format!("CREATE TABLE t{i} (id INTEGER PRIMARY KEY)"))
                 .unwrap(),
             Output::Done
         );
+        drop(client);
+
+        // The socket closes on the client before the server frees its seat.
+        // Wait for both seats before sending the next partial frame.
+        let deadline = Instant::now() + TIMEOUT;
+        while monitor.connections() != 0 {
+            assert!(Instant::now() < deadline, "connections still active after iteration {i}");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
