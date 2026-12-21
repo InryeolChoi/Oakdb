@@ -206,6 +206,8 @@ at	kind	time	checkpoint	salt	wal_offset	bytes
 
 ## Map of the docs
 
+The [v1 documentation map](docs/README.md) links each feature to its design, fault experiments, benchmarks, retrospective, and A/B evidence.
+
 The docs are in Korean.
 
 | Where | What |

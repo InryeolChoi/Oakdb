@@ -206,6 +206,8 @@ at	kind	time	checkpoint	salt	wal_offset	bytes
 
 ## 문서 지도
 
+기능별 설계·실험·벤치마크·회고와 A/B 근거는 [v1 문서 지도](docs/README.md)에서 찾아볼 수 있다.
+
 | 어디 | 무엇 |
 |---|---|
 | [`CONTEXT.md`](CONTEXT.md) | 용어집. 문서·코드·이슈가 같은 개념을 같은 말로 부르도록 |
