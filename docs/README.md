@@ -6,7 +6,7 @@
 
 ## 기반과 저장 엔진
 
-| 기능 | 설계·ADR | 장애 실험 | 벤치마크 | 회고 | 측정과 A/B |
+| 기능 | 설계·ADR | 실험 | 벤치마크 | 회고 | 측정과 A/B |
 |---|---|---|---|---|---|
 | 한 페이지 저장과 디스크 기록 | [설계 0001](design/0001-single-page-storage.md) | [실험 0001](experiments/0001-single-page-storage.md) · [실험 0002](experiments/0002-ab-commit-sync.md) | [측정 0001](benchmarks/0001-single-page-baseline.md) | [회고 0001](retros/0001-single-page-storage.md) | sync 방식 비교 [PR #40][p40] · Linux 측정 [PR #42][p42] |
 | 삭제와 덮어쓰기 | [설계 0002](design/0002-delete-and-overwrite.md) | [실험 0003](experiments/0003-deleted-bytes-on-disk.md) | [측정 0002](benchmarks/0002-delete-and-overwrite.md) | [회고 0002](retros/0002-delete-and-overwrite.md) | 전후 비교 [PR #44][p44] |
@@ -19,7 +19,7 @@
 
 ## 정전과 복구
 
-| 기능 | 설계·ADR | 장애 실험 | 벤치마크 | 회고 | 측정과 A/B |
+| 기능 | 설계·ADR | 실험 | 벤치마크 | 회고 | 측정과 A/B |
 |---|---|---|---|---|---|
 | 시드로 재현하는 정전 | [설계 0009](design/0009-crash-experiment.md) | [실험 0008](experiments/0008-power-cuts.md) | — | [회고 0009](retros/0009-crash-experiment.md) | 비해당 · 정전 뒤 상태의 정확성 검증 [PR #53][p53] |
 | WAL 쓰기와 재생 | [설계 0010](design/0010-wal.md) | [실험 0009](experiments/0009-power-cuts-with-the-wal.md) | — | [회고 0010](retros/0010-wal.md) | 커밋 시간 비교는 실험 0009와 [PR #54][p54] |
@@ -28,18 +28,18 @@
 | 길이만 남는 쓰기 | [설계 0013](design/0013-length-only-writes.md) | [실험 0012](experiments/0012-length-only-writes.md) | — | [회고 0013](retros/0013-length-only-writes.md) | 비해당 · 실패 모형 확장 [PR #58][p58] |
 | 같은 부팅에서 다시 열기 | [설계 0014](design/0014-same-boot-cache.md) | [실험 0013](experiments/0013-same-boot-cache.md) | — | [회고 0014](retros/0014-same-boot-cache.md) | 다시 열기 시간 비교 [PR #60][p60] |
 | WAL 꼬리와 옛 블록 | [설계 0039](design/0039-stale-wal-tail.md) | [실험 0031](experiments/0031-stale-wal-tail.md) | — | [회고 0037](retros/0037-wal-salt.md) | 비해당 · 장애 모형과 재현 [PR #135][p135]. 후속 수정은 회고 0037 |
-| WAL의 DB id와 소금 | [설계 0040](design/0040-wal-salt.md) | [실험 0031](experiments/0031-stale-wal-tail.md) | — | [회고 0037](retros/0037-wal-salt.md) | 비해당 · 복구 정확성 변경, 성능 주장 없음 [PR #144][p144] |
+| WAL의 DB id와 소금 | [설계 0040](design/0040-wal-salt.md) | [실험 0031](experiments/0031-stale-wal-tail.md) | — | [회고 0037](retros/0037-wal-salt.md) | 비해당 · 복구 정확성 검증. 실험 0031의 마지막 7절에 수정 후 재검증 [PR #144][p144] |
 | 지운 짧은 값 덮기 | [설계 0042](design/0042-zero-deleted-cells.md) | [실험 0003](experiments/0003-deleted-bytes-on-disk.md) | [측정 0022](benchmarks/0022-zero-deleted-cells.md) | [회고 0039](retros/0039-zero-deleted-cells.md) | 0 덮기의 CPU 비용 비교 [PR #151][p151]. 실험 0003은 앞선 배경 |
 | WAL cut 조각 머리말 | [설계 0043](design/0043-wal-cut-header.md) | [실험 0032](experiments/0032-wal-cut-crash.md) | — | [회고 0040](retros/0040-wal-cut-header.md) | 비해당 · 정전·손상 뒤 열기 경로, 성능 주장 없음 [PR #150][p150] |
 
 ## 트랜잭션과 메모리
 
-| 기능 | 설계·ADR | 장애 실험 | 벤치마크 | 회고 | 측정과 A/B |
+| 기능 | 설계·ADR | 실험 | 벤치마크 | 회고 | 측정과 A/B |
 |---|---|---|---|---|---|
 | 스냅샷 읽기 | [설계 0015](design/0015-snapshot-reads.md) | — | — | [회고 0015](retros/0015-snapshot-reads.md) | 비해당 · 스냅샷 자체는 성능 주장 없음 [PR #61][p61] |
 | 같은 키의 쓰기 충돌 | [설계 0016](design/0016-write-conflicts.md) | — | — | [회고 0016](retros/0016-write-conflicts.md) | 충돌 기록 관리 비용 비교 [PR #63][p63] |
 | 커밋 스레드와 병렬 실행 | [설계 0018](design/0018-commit-thread.md) | — | — | [회고 0018](retros/0018-commit-thread.md) | 경합 중 조회와 커밋 시간 비교는 회고 0018 |
-| 그룹 커밋 | [설계 0021](design/0021-group-commit.md) | [실험 0015](experiments/0015-group-commit.md) | [측정 0010](benchmarks/0010-concurrent-writes.md) | [회고 0021](retros/0021-group-commit.md) | 그룹 커밋 켬·끔과 A/A는 벤치마크 0010 |
+| 그룹 커밋 | [설계 0021](design/0021-group-commit.md) | [실험 0015](experiments/0015-group-commit.md) | [측정 0010](benchmarks/0010-concurrent-writes.md) | [회고 0021](retros/0021-group-commit.md) | 초기 A/B와 A/A는 실험 0015, 켬·끔 비교는 벤치마크 0010 |
 | 이력 검사기와 loom | [설계 0024](design/0024-concurrency-verification.md) | [실험 0016](experiments/0016-history-checker.md) · [실험 0017](experiments/0017-loom.md) | — | [회고 0024](retros/0024-concurrency-verification.md) | 비해당 · 이상 이력과 대기열 정확성 검증, 처리량은 별도 측정 [PR #79][p79] |
 | SQLite 대비 동시 쓰기 | [설계 0026](design/0026-concurrent-write-benchmark.md) | — | [측정 0010](benchmarks/0010-concurrent-writes.md) | [회고 0026](retros/0026-concurrent-write-benchmark.md) | 동시 쓰기 비교와 A/A는 벤치마크 0010 |
 | 그룹 커밋 묶음 상한 | [ADR 0007](adr/0007-redo-only-page-image-wal.md) | — | [측정 0019](benchmarks/0019-max-batch.md) | — | 상한별 처리량 비교와 A/A [PR #136][p136] |
@@ -47,7 +47,7 @@
 
 ## SQL
 
-| 기능 | 설계·ADR | 장애 실험 | 벤치마크 | 회고 | 측정과 A/B |
+| 기능 | 설계·ADR | 실험 | 벤치마크 | 회고 | 측정과 A/B |
 |---|---|---|---|---|---|
 | SQL 첫 구현과 행 인코딩 | [설계 0017](design/0017-sql-first-pass.md) | — | — | [회고 0017](retros/0017-sql-first-pass.md) | 비해당 · 문법과 인코딩 구현에 성능 주장 없음 [PR #62][p62] |
 | WHERE와 기본 키 범위 | [설계 0019](design/0019-where-and-range-scan.md) | [실험 0014](experiments/0014-ab-point-lookup-as-range-scan.md) | — | [회고 0019](retros/0019-where-and-range-scan.md) | 점 조회와 한 점 범위 조회 비교는 실험 0014 |
@@ -57,7 +57,7 @@
 
 ## 서버와 클라이언트
 
-| 기능 | 설계·ADR | 장애 실험 | 벤치마크 | 회고 | 측정과 A/B |
+| 기능 | 설계·ADR | 실험 | 벤치마크 | 회고 | 측정과 A/B |
 |---|---|---|---|---|---|
 | 통신 규칙과 CLI | [설계 0020](design/0020-server-first-pass.md) | — | — | [회고 0020](retros/0020-server-first-pass.md) | 비해당 · 첫 연결과 CLI 기능 검증, 처리량은 별도 측정 [PR #68][p68] |
 | 접속별 트랜잭션 | [설계 0025](design/0025-multi-client-transactions.md) | [실험 0019](experiments/0019-multi-client-transactions.md) | [측정 0009](benchmarks/0009-session-autocommit-roundtrip.md) | [회고 0025](retros/0025-multi-client-transactions.md) | 비해당 · 세션 격리 검증. 자동 커밋 왕복은 참고 수치 [PR #82][p82] |
@@ -76,7 +76,7 @@
 
 ## 형식·지원 환경과 v1 문서
 
-| 기능 | 설계·ADR | 장애 실험 | 벤치마크 | 회고 | 측정과 A/B |
+| 기능 | 설계·ADR | 실험 | 벤치마크 | 회고 | 측정과 A/B |
 |---|---|---|---|---|---|
 | 데이터 파일 형식 | [ADR 0012](adr/0012-data-file-format.md) | — | — | — | 비해당 · 파일 형식 결정 정리 [PR #152][p152] |
 | 재시작 4 GiB 목표 | [ADR 0011](adr/0011-whole-database-in-memory.md) | — | [측정 0020](benchmarks/0020-tree-clone-cost.md) · [측정 0021](benchmarks/0021-chunked-tree.md) | — | 비해당 · 기존 실측을 바탕으로 목표 문서화 [PR #155][p155] |
