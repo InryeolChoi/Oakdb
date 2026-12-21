@@ -259,6 +259,73 @@ fn a_power_cut_while_appending_loses_no_piece() {
     assert!(seen.keys().any(|kinds| kinds.len() > 1), "{seen:?}");
 }
 
+/// Sweep both openings separately. The first cut can leave a different
+/// set of writes for the second opening, so measure that opening on the
+/// same first-cut state before sweeping its operations.
+#[test]
+fn two_power_cuts_while_appending_lose_no_piece() {
+    let seed_count =
+        std::env::var("OAKDB_CUT_TWICE_SEEDS").map_or(8, |value| value.parse::<u64>().unwrap());
+    assert!(seed_count > 0);
+
+    let junk = [0xAB; 3000];
+    let fs = SimFs::new();
+    closed_with_junk(&fs, &junk);
+    let before = fs.ops();
+    drop(Db::open_with(fs.clone(), dir()).unwrap());
+    let first_opening_ops = fs.ops() - before;
+
+    let mut cases = 0;
+    let mut second_opening_ops_seen = std::collections::BTreeSet::new();
+    for first_cut in 0..=first_opening_ops {
+        for first_seed in 0..seed_count {
+            let after_first_cut = || {
+                let fs = SimFs::new();
+                let expected = closed_with_junk(&fs, &junk);
+                fs.fail_after(first_cut);
+                let _ = Db::open_with(fs.clone(), dir());
+                fs.crash(first_seed);
+                (fs, expected)
+            };
+            let (fs, _) = after_first_cut();
+            let before = fs.ops();
+            drop(Db::open_with(fs.clone(), dir()).unwrap());
+            let second_opening_ops = fs.ops() - before;
+            second_opening_ops_seen.insert(second_opening_ops);
+
+            for second_cut in 0..=second_opening_ops {
+                let (fs, expected) = after_first_cut();
+                // Give the two outages different, reproducible outcomes.
+                let second_seed = first_seed ^ (1 << 32);
+                fs.fail_after(second_cut);
+                let _ = Db::open_with(fs.clone(), dir());
+                fs.crash(second_seed);
+
+                let case = format!("first cut {first_cut} seed {first_seed}, second cut {second_cut} seed {second_seed}");
+                let db = Db::open_with(fs.clone(), dir())
+                    .unwrap_or_else(|error| panic!("{case}: {error}"));
+                assert_eq!(get(&db, b"a"), Some(b"1".to_vec()), "{case}");
+                drop(db);
+
+                let bytes = cut(&fs);
+                let mut whole = 0;
+                for part in parts(&bytes) {
+                    if let Part::Piece { header, body, .. } = part {
+                        assert_eq!(header, expected, "{case}");
+                        assert_eq!(body, junk, "{case}");
+                        whole += 1;
+                    }
+                }
+                assert!(whole > 0, "{case}: no whole piece");
+                cases += 1;
+            }
+        }
+    }
+    eprintln!(
+        "{cases} double power cuts; first opening {first_opening_ops} operations, second {second_opening_ops_seen:?}"
+    );
+}
+
 /// Reads of the cut file through a [`CountingFs`], shared by its files.
 type Reads = std::sync::Arc<std::sync::atomic::AtomicU64>;
 
