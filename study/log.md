@@ -40,7 +40,7 @@
 - 2026-12-25 `kill -9` 복구 실험: `data` 0, WAL 12474인 채로 서버를 강제 종료하고 다시 켜니 `SELECT`에 apple이 나옴. 장부 재생을 직접 확인함. 정전 실험은 아님(운영체제는 살아 있었음).
 - 2026-12-25 파일 크기 실험: `INSERT` 뒤에도 `oakdb.data`는 0, WAL만 4146바이트 증가. 종료하니 data 12288, WAL 36(체크포인트). 직접 관찰함.
 
-- 2026-12-24 `labs/d1/search.rs`: Vec, HashMap, BTreeMap의 점·범위 조회 비교. 결과와 해석은 그림책 "나의 학습"에 있음.
+- 2026-12-24 `labs/d1/search.rs`: Vec, HashMap, BTreeMap의 점·범위 조회 비교. 결과와 해석은 학습 노트(`notebook.html`)에 있음.
 
 ## D1 마무리 (2026-12-25 새벽)
 

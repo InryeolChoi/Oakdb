@@ -937,7 +937,7 @@ INSERT ...   또 담기
 
 다시 켰을 때
   도장이 있는 묶음  → 반영한다 (전부)
-  도장 없는 꼬리    → 버린다   (전부 없던 일)</pre></div>
+  도장 없는 꼬리    → 반영 안 함 (없던 일, oakdb.wal.cut에 보존)</pre></div>
     <p><b>그래서 원자성과 지속성이 같이 해결돼요.</b> 도장 하나가 "이 묶음 전체가 됐는지"를 가르기 때문입니다.</p>
     <p><b>OakDB:</b> <code>wal.rs:237</code> <code>append</code>에서 쓰고 <code>sync_data()</code>로 확정합니다. 바뀐 줄만이 아니라 <b>바뀐 페이지를 통째로(4096바이트)</b> 적어요(<code>db.rs:1472</code>). 다시 켤 때 읽는 곳은 <code>wal.rs:402</code> <code>replay</code>입니다.</p>
     <div class="term"><b>교재</b> 19.3 (Recovery and Atomicity), 19.4 (Recovery Algorithm)</div>
@@ -966,7 +966,7 @@ SELECT * FROM fruit WHERE id = 1;
       <tr><td>SELECT 뒤</td><td>0</td><td>12474</td></tr>
       <tr><td>서버를 끈 뒤</td><td>12288</td><td>36</td></tr>
     </table>
-    <p><b>결과 읽기:</b> 평소에는 장부(WAL)에만 적어서 <code>data</code>는 0이었고, 서버를 끌 때 <b>체크포인트</b>로 <code>data</code>에 옮긴 뒤 장부를 비웠어요(36바이트는 장부 머리말). <code>12288 = 4096 × 3</code>: 표지(meta) 페이지 2장과 트리 페이지 1장.</p>
+    <p><b>결과 읽기:</b> 평소에는 장부(WAL)에만 적어서 <code>data</code>는 0이었고, 서버를 끌 때 <b>체크포인트</b>로 <code>data</code>에 옮긴 뒤 장부를 비웠어요(36바이트는 장부 머리말). <code>12288 = 4096 × 3</code>: 표지(meta) 페이지 2장과 나머지 1장(트리의 루트 리프).</p>
     <h4>강제 종료(kill -9) 실험</h4>
     <p><code>data</code> 0바이트, <code>wal</code> 12474바이트인 채로 서버를 죽이고 다시 켰더니 <b>apple이 그대로 나왔어요.</b> 켤 때 장부를 읽어 되살린 것입니다.</p>
     <p class="small">한계: 프로세스만 죽였고 운영체제는 살아 있었어요. <code>sync</code>가 없었어도 살아남았을 수 있으므로 <b>정전에도 안전하다는 증거는 아닙니다.</b></p>

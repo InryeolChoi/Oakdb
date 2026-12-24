@@ -3,4 +3,5 @@ serve
 labs/d1/search
 oakdb.data
 oakdb.wal
+oakdb.wal.cut
 .Rhistory
