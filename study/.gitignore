@@ -1,0 +1,6 @@
+# 빌드 결과물과 실험용 DB 파일
+serve
+labs/d1/search
+oakdb.data
+oakdb.wal
+.Rhistory
