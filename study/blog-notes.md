@@ -580,3 +580,61 @@ pkill -9 -f 'oakdb serve --data study/labs/d1/kill'
 | 자동 커밋도 충돌한다 | 여러 클라이언트의 `UPDATE ... SET n = n + 1`은 일부가 오류. 재시도는 누구 몫인가 | `executor.rs:21-40` | D6 | 가설 |
 
 D9에는 직접 실험한 것 중 하나로 초안을 쓴다.
+
+## 글감 후보: 정전은 못 만들어서 디스크를 가짜로 만들었다 (D2, 12/25)
+
+- **[나]** `impl<F: Fs> Db<F>`와 `impl Db<StdFs>`가 뭐가 다른지 → "어차피 다 StdFs 아니야?" → "의존성 주입을 이렇게…" → "러스트는 @ 없어?"
+- **[설명]** `Fs`는 trait. 서버는 `StdFs`, 테스트는 `SimFs`를 끼운다. 스프링 DI와 같은 생각이지만 컨테이너 없이 인자로 넘긴다(`open_with`). 타입은 컴파일할 때 정해진다. `#[...]`는 실행 중 주입이 아니다.
+- **[코드]** `db.rs:150` `Db<F: Fs = StdFs>`, `:288`/`:296` 두 `impl`, `crates/oakdb/src/fs.rs`, `fs/sim.rs`
+- 1편의 "kill -9는 정전을 증명하지 못한다"와 이어진다. `SimFs` 실험은 아직 직접 돌려 보지 않았다.
+
+## 다음 글감: 전반적인 코드 흐름 (#2에서 "나중에 올리겠다"고 예고)
+
+### 먼저 `main`부터 한 바퀴
+
+페이지로 들어가기 전에 `INSERT` 한 줄을 코드에서 처음부터 끝까지 따라갔다.
+
+```text
+① 켜기      main → serve → Db::open       파일 잠금, 장부 반영, 전부 메모리로
+② 접속      accept → 접속마다 스레드 → 문장을 받는 loop
+③ 해석      prepare → tokenize(렉서) → 파서 → Statement::Insert
+④ 실행      줄을 키와 값으로 → 장바구니(write set)에 담기
+⑤ 커밋      커밋 스레드: 충돌 검사 → 트리 사본에 적용 → WAL 기록·sync → 공개
+⑥ 페이지    루트에서 리프까지 → 이진 탐색 → 셀 넣기
+```
+
+서버는 `crates/oakdb-server`, SQL은 `crates/oakdb-sql`, 저장 엔진은 `crates/oakdb`에 있다.
+
+#### 익숙했던 것
+
+소켓은 ft_irc, 렉서·파서는 minishell, 스레드는 philosophers에서 해 본 것과 닮았다. 다른 점도 있었다. IRC는 `\r\n`까지가 한 통이지만 OakDB는 앞에 **길이**를 적는다. SQL은 여러 줄일 수 있고 `BLOB`에는 어떤 바이트든 들어가기 때문이다.
+
+```text
+00 00 00 06 │ 02    │ 42 45 47 49 4E
+길이 6      │ QUERY │ BEGIN
+```
+
+#### 새로웠던 것
+
+**파일에도 잠금이 있었다.** 두 서버가 같은 DB를 열지 못하게 `flock`을 건다. 기다리지 않고 바로 실패하고, 프로세스가 `kill -9`로 죽어도 커널이 풀어 준다.
+
+**트랜잭션은 그냥 값 하나였다.** `execve`처럼 무언가를 새로 실행하는 줄 알았는데, `begin`은 구조체를 하나 만들 뿐이었다.
+
+```rust
+// crates/oakdb/src/db.rs (TxnOn::begin, 타입 표시는 생략)
+let mut committed = db.db().shared.committed();   // 잠깐 잠금
+let snapshot = Arc::clone(&committed.tree);       // 트리 복사가 아니라 참조 하나 추가
+let begun_after = committed.recent.begin();
+drop(committed);                                  // 바로 놓는다
+```
+
+`INSERT`와 `DELETE`는 트리에 바로 가지 않고 장바구니에 담긴다. `COMMIT` 때 **커밋 스레드 하나**에게 넘긴다. 장부에 적는 손이 하나라 순서가 저절로 정해지고, 밀린 요청은 한 번의 `sync`로 묶을 수 있다.
+
+#### Rust
+
+C/C++·Java·Python에서 아쉬웠던 것이 모여 있다는 인상을 받았다. `switch` 대신 빠뜨리면 컴파일이 안 되는 `match`, 상속 없이 `struct` + `impl` + `trait`, `delete` 없이 소유권.
+
+바로잡힌 오해도 있다. Rust가 메모리 누수를 무조건 막아 주는 줄 알았는데, 막는 것은 해제 후 사용, 이중 해제, data race이고 누수는 약속하지 않는다.
+
+가장 인상적인 것은 `Db<F>`의 `F`였다. "어차피 다 `StdFs` 아니야?"라고 물었는데, 테스트에서는 **가짜 디스크**를 끼워 정전을 흉내 낸다. 의존성 주입을 이렇게 하는구나 싶었다. 이 테스트를 직접 돌려 보지는 않았다.
+

@@ -11,6 +11,7 @@ OakDB v1을 교재로 데이터베이스와 CS를 배운다. 목표는 프로젝
 | `labs/` | 실험 코드와 결과 (필요할 때 만듦) |
 | [notebook.html](notebook.html) | 학습 노트: 다룬 개념과 내가 물은 것 |
 | [blog/01-sql-to-disk.md](blog/01-sql-to-disk.md) | 블로그 1편 초안 |
+| [blog/02-inside-a-page.md](blog/02-inside-a-page.md) | 블로그 2편 초안: 페이지 안, Rust 문법 |
 | [serve.rs](serve.rs) | 학습 노트(/)와 그림책(/guide)을 localhost로 띄우기 |
 
 ## 학습 지도 (12/24 ~ 1/1, 20시간)
