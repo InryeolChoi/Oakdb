@@ -5,16 +5,18 @@ OakDB v1을 교재로 데이터베이스와 CS를 배운다. 목표는 프로젝
 | 파일 | 내용 |
 |---|---|
 | [analysis.md](analysis.md) | 코드베이스 분석 8항목 |
-| [curriculum.md](curriculum.md) | 9일 커리큘럼 (교재 절, 시간 배분, 완료 기준) |
+| [curriculum.md](curriculum.md) | 8일 커리큘럼 (교재 절, 시간 배분, 완료 기준) |
 | [log.md](log.md) | 진도, 내 답변, 피드백 |
 | [blog-notes.md](blog-notes.md) | 블로그 글감 |
 | `labs/` | 실험 코드와 결과 (필요할 때 만듦) |
 | [notebook.html](notebook.html) | 학습 노트: 다룬 개념과 내가 물은 것 |
 | [blog/01-sql-to-disk.md](blog/01-sql-to-disk.md) | 블로그 1편 초안 |
 | [blog/02-inside-a-page.md](blog/02-inside-a-page.md) | 블로그 2편 초안: 페이지 안, Rust 문법 |
+| [blog/03-btree-and-my-page.md](blog/03-btree-and-my-page.md) | 블로그 3편 초안: 범위 조회, 삭제, 직접 만든 페이지 |
+| [labs/d2/page.cpp](labs/d2/page.cpp) | 직접 작성한 256바이트 slotted page |
 | [serve.rs](serve.rs) | 학습 노트(/)와 그림책(/guide)을 localhost로 띄우기 |
 
-## 학습 지도 (12/24 ~ 1/1, 20시간)
+## 학습 지도 (12/24 ~ 12/31, 약 21시간)
 
 ```text
 D1 지도
@@ -73,4 +75,4 @@ rustc -O study/serve.rs -o study/serve && ./study/serve     # http://127.0.0.1:8
 3. 모자란 CS 지식과 Rust 문법은 그 자리에서 보충한다.
 4. OakDB 소스는 고치지 않는다. `study/`만 고친다.
 5. 실습 코드는 내가 쓴다. AI는 명세와 리뷰를 맡는다.
-6. 총 20시간을 넘기지 않는다. 밀리면 선택 내용부터 뺀다.
+6. 계획한 시간을 넘기지 않는다. 밀리면 선택 내용부터 뺀다.

@@ -75,7 +75,7 @@
 
 **남은 D2 완료 기준**
 - [x] 덤프에서 `cell_count`, 슬롯, 셀 찾기
-- [ ] 작은 slotted page 만들고 `compact`로 공간 되찾기
+- [x] 작은 slotted page 만들고 `compact`로 공간 되찾기 (12/26, `labs/d2/page.cpp`)
 - [x] slotted page를 쓰는 이유를 말하기
 - [ ] 교재 13.2, 13.3
 
@@ -100,3 +100,12 @@
 - 직접 한 실험 3개: 덤프 머리 읽기, `DELETE` 전후, 페이지 분할
 - Rust 질문: 타입 표기, `&`, `match`, `impl`·`trait`·`enum`, `Box`, 소유권·`drop`, `loop`
 - 블로그: `study/blog/02-inside-a-page.md` 초안
+
+## D3 (12/26)
+
+- **[실험]** `db-split`에서 `SELECT id ... WHERE id >= 3`
+- **[예상(나)]** 4·5·6을 지워도 파일 크기는 "그대로"
+- **[실험(나)]** `db-gone`에서 `DELETE ... WHERE id >= 4` 후 `Ctrl-C`: `oakdb.data` 20480 그대로 (예상 맞음)
+- **[실험(나)]** C++ 256바이트 slotted page 직접 작성 (`study/labs/d2/page.cpp`): `init`, `insert`(키 순서 유지), `dump`, `remove_key`, `compact`. 삭제 뒤 `free_end=233 frag=8`, compact 뒤 `free_end=241 frag=0`
+- 남은 것: `insert`의 자리 확인, "공간은 있는데 못 넣는" 상황 직접 만들기, 교재 14.3·14.4
+- **[나]** compact는 파편화 해결로 이해
