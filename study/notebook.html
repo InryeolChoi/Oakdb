@@ -404,12 +404,33 @@ svg text{font-family:"Noto Sans KR",sans-serif}
 section.ch{scroll-margin-top:60px}
 .qa,.card{scroll-margin-top:60px}
 </style>
+<style>h2.day{margin:48px 0 8px;padding:10px 14px;border-radius:10px;background:var(--surface2);border-left:6px solid var(--hl)}</style>
 </head>
 <body>
-<nav class="topnav"><div class="wrap"><a href="#why">1. DB는 왜 필요할까</a><a href="#find">2. 찾기와 인덱스</a><a href="#btree">3. B+Tree의 모양</a><a href="#table">4. 표와 트리</a><a href="#layers">5. SQL 한 문장이 거치는 층</a><a href="#page">6. 페이지 한 장 안</a><a href="#trail">7. 코드 따라가기</a><a href="#rust">8. Rust 문법</a><a href="/guide">📖 기존 그림책</a></div></nav>
+<nav class="topnav"><div class="wrap"><a href="#toc">목차</a><a href="#day-d1">D1 지도</a><a href="#day-d2">D2 페이지와 저장 구조</a><a href="#day-d3">D3 B+Tree</a><a href="/guide">📖 기존 그림책</a></div></nav>
 <div class="wrap">
 <h1>나의 학습 노트</h1>
 <p>공부하면서 다룬 개념과 내가 물은 것만 모읍니다.</p>
+<section class="ch" id="toc">
+  <h2>목차 (학습일별)</h2>
+  <div class="card"><h4 style="margin-top:0"><a href="#day-d1">D1 · 12/24 · 지도: SQL 한 문장 따라가기</a></h4><ul>
+    <li><a href="#why">1. DB는 왜 필요할까</a></li>
+    <li><a href="#find">2. 찾기와 인덱스</a><ul><li><a href="#q-find">왜 찾기가 느려져? 무슨 자료구조를 써? 해시맵은?</a></li><li><a href="#lab-find">실습: 찾는 방법에 따라 얼마나 다를까 (Rust, 약 30분)</a></li><li><a href="#lab-find-result">내 실험 결과 (12/24, Rust, rustc -O)</a></li><li><a href="#q-isam">인덱스 순차 파일은 Vec이나 HashMap으로 봐도 되나?</a></li></ul></li>
+    <li><a href="#btree">3. B+Tree의 모양</a><ul><li><a href="#q-bptree">B+Tree는 일반 트리(이진 탐색 트리)와 뭐가 달라?</a></li><li><a href="#q-separator">안내 노드의 키는 어떻게 정해? 범위를 자르는 기준이 뭐야?</a></li><li><a href="#q-capacity">리프 하나에 들어갈 데이터 개수는 정해져 있어?</a></li><li><a href="#q-million">100만 개면 페이지 크기만큼 나누고…?</a></li><li><a href="#q-dup">안내 노드에 키를 또 적으면 중복 저장 아니야?</a></li><li><a href="#q-inside">노드 한 장 안에서는 for문으로 찾아?</a></li></ul></li>
+    <li><a href="#table">4. 표와 트리</a><ul><li><a href="#q-table">100만 개에서 하나를 찾으려면 몇 번 읽어? 엑셀 모양의 표와 트리는 무슨 상관이야?</a></li><li><a href="#q-per-table">릴레이션마다 B+Tree가 따로 있는 거야?</a></li><li><a href="#fk-play">눌러 보기: 왼쪽은 표, 오른쪽은 트리</a></li><li><a href="#q-fk">속성 5개짜리 표로, 외래 키로 서로 참조하면 어떻게 생겼어?</a></li><li><a href="#q-why">외래 키와 JOIN은 왜 뺐고, 왜 트리 하나에 담았지?</a></li></ul></li>
+    <li><a href="#layers">5. SQL 한 문장이 거치는 층</a><ul><li><a href="#c2-layers">SQL 한 문장은 어디를 거쳐 저장될까?</a></li><li><a href="#c3-server">① 서버: SQL 글자는 어떻게 들어올까?</a></li><li><a href="#c4-kv">② SQL 층: 표의 한 줄이 어떻게 "키와 값"이 될까?</a></li><li><a href="#c5-txn">③ 트랜잭션: 왜 바로 트리에 안 넣고 모아 둘까?</a></li><li><a href="#c6-wal">④ 장부(WAL): "저장됐다"고 말해도 되는 순간은 언제일까?</a></li><li><a href="#lab-wal">실습: INSERT를 하면 어느 파일이 커질까 (약 20분)</a></li></ul></li>
+  </ul></div>
+  <div class="card"><h4 style="margin-top:0"><a href="#day-d2">D2 · 12/25 · 페이지와 저장 구조</a></h4><ul>
+    <li><a href="#page">6. 페이지 한 장 안</a><ul><li><a href="#d2-slot">길이가 제각각인 줄을, 4096바이트 안에 순서대로 어떻게 담지?</a></li><li><a href="#d2-malloc">페이지는 ft_malloc과 뭐가 닮았고 뭐가 다를까?</a></li><li><a href="#pg-play">눌러 보기: 256바이트 페이지</a></li><li><a href="#d2-lab">직접 구현: 256바이트 slotted page</a></li><li><a href="#pg-map">애니메이션: slot, at, len, get(at), len-2</a></li><li><a href="#pg-shift">애니메이션: 번호표를 밀고 끼워 넣기</a></li><li><a href="#d2-dump">실제 파일에서 apple 찾기</a></li><li><a href="#pg-diff">DELETE 전 | 후 (직접 만든 파일의 실제 바이트)</a></li></ul></li>
+    <li><a href="#trail">7. 코드 따라가기 (main → INSERT → 페이지)</a></li>
+    <li><a href="#rust">8. 코드 읽다 만난 Rust</a><ul><li><a href="#rs-type-after">왜 요즘 언어는 타입을 뒤에 써?</a></li><li><a href="#rs-borrow">&amp;는 뭐고, 컴파일러가 빌림 규칙을 검사한다는 게 무슨 말이야?</a></li><li><a href="#rs-match">Db::open이 OK면 db에 담고, 에러면 fail을 돌려주는 거야?</a></li><li><a href="#rs-lock">파일에 어떻게 잠금을 걸어?</a></li></ul></li>
+  </ul></div>
+  <div class="card"><h4 style="margin-top:0"><a href="#day-d3">D3 · 12/26 · B+Tree</a></h4><ul>
+    <li><a href="#split">9. 갈라지고, 옆으로 읽기</a><ul><li><a href="#d3-split">페이지가 갈라지는 순간 보기</a></li><li><a href="#d3-gone">4·5·6을 지우면?</a></li><li><a href="#d3-range">범위 조회: "3번부터 전부"는 어떻게 읽을까?</a></li></ul></li>
+  </ul></div>
+  <div class="card"><h4 style="margin-top:0">앞으로</h4><ul><li>D4·D5 · 12/27 · WAL, 체크포인트와 복구</li><li>D6 · 12/28 · 트랜잭션과 스냅샷 격리</li><li>D7 · 12/29 · 동시성과 그룹 커밋</li><li>D8 · 12/30 · SQL 처리, 상용 DB 비교</li><li>D9 · 12/31 · 종합 실험, 복습, 블로그</li></ul></div>
+</section>
+<h2 class="day" id="day-d1">D1 · 12/24 · 지도: SQL 한 문장 따라가기</h2>
 <section class="ch" id="why">
 <span id="s1"></span>
 <h2>1. DB는 왜 필요할까</h2>
@@ -974,6 +995,7 @@ SELECT * FROM fruit WHERE id = 1;
   </div>
 
 </section>
+<h2 class="day" id="day-d2">D2 · 12/25 · 페이지와 저장 구조</h2>
 <section class="ch" id="page">
 <h2>6. 페이지 한 장 안</h2>
   <div class="qa" id="d2-slot">
@@ -1117,6 +1139,194 @@ SELECT * FROM fruit WHERE id = 1;
     clear(); draw();
   })();
   </script>
+    <div class="card" id="pg-map">
+    <h4 style="margin-top:0">애니메이션: 번호표를 따라 데이터 찾아가기</h4>
+    <style>
+      #pg-map svg{width:100%;height:auto;font:14px ui-monospace,monospace}
+      #pg-map button{font:inherit;font-size:14px;padding:5px 12px;margin:0 4px 6px 0}
+      #pg-map button[aria-pressed="true"]{outline:3px solid var(--hl)}
+      #pg-map .code{font:13px/1.9 ui-monospace,monospace;background:var(--surface2);border-radius:10px;padding:8px 12px;overflow-x:auto;white-space:pre}
+      #pg-map .code span{display:block;border-radius:5px;padding:0 4px}
+      #pg-map .code span.on{background:var(--hl-soft);box-shadow:inset 3px 0 0 var(--hl)}
+      #pg-map .say{font-size:16px;line-height:1.6;min-height:3.4em;white-space:pre-line;margin:10px 0}
+      #pg-map text{fill:currentColor;text-anchor:middle}
+      #pg-map .big{font:700 17px system-ui,sans-serif}
+      #pg-map .sm{font-size:12px;opacity:.65}
+      #pg-map rect{stroke-width:2.5;transition:opacity .3s}
+      #pg-map .hd{fill:var(--surface2);stroke:var(--line)}
+      #pg-map .sl{fill:var(--inner-soft);stroke:var(--inner)}
+      #pg-map .fr{fill:none;stroke:var(--line)}
+      #pg-map .ky{fill:var(--warn-soft);stroke:var(--warn)}
+      #pg-map .vl{fill:var(--leaf-soft);stroke:var(--leaf)}
+      #pg-map .hot{stroke:var(--hl);stroke-width:6}
+      #pg-map .arr{fill:none;stroke:var(--inner);stroke-width:2.5;opacity:.25}
+      #pg-map .arr.on{stroke:var(--hl);stroke-width:5;opacity:1}
+    </style>
+    <div>몇 번째 줄? <button type="button" data-i="0">i = 0</button><button type="button" data-i="1">i = 1</button><button type="button" data-i="2">i = 2</button></div>
+    <div><button type="button" id="m-prev">← 이전</button><button type="button" id="m-next">다음 →</button><button type="button" id="m-auto">▶ 자동 재생</button><span class="small" id="m-no"></span></div>
+    <div class="code"><span id="l1">int slot = 6 + i * 4;</span><span id="l2">uint16_t at  = get(slot);</span><span id="l3">uint16_t len = get(slot + 2);</span><span id="l4">printf("%d=%.*s", get(at), len - 2, page + at + 2);</span></div>
+    <div class="say" id="m-say" aria-live="polite"></div>
+    <svg id="m-svg" viewBox="0 0 960 300" role="img" aria-label="머리, 번호표, 빈 곳, 데이터가 한 줄로 놓이고 번호표에서 데이터로 화살표가 이어지는 그림"></svg>
+  </div>
+  <script>
+  (() => {
+    const root = document.getElementById("pg-map"), $ = id => root.querySelector("#" + id);
+    const NS = "http://www.w3.org/2000/svg", svg = $("m-svg");
+    const rows = [{at:248,len:8,k:30,v:"banana",x:810,w:140},{at:241,len:7,k:10,v:"apple",x:670,w:140},{at:233,len:8,k:20,v:"cherry",x:520,w:150}];
+    const SX = [110, 196, 282], SW = 86, TOP = 30, H = 90;
+    let i = 0, n = 0, timer = null, parts = {};
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    function add(tag, attrs, text) {
+      const e = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+      if (text !== undefined) e.textContent = text;
+      svg.append(e); return e;
+    }
+    const box = (x, w, cls) => add("rect", {x, y: TOP, width: w, height: H, class: cls});
+    const label = (x, y, t, cls) => add("text", {x, y, class: cls || ""}, t);
+    box(10, 100, "hd"); label(60, 72, "Header", "big"); label(60, 96, "0~5번 칸", "sm");
+    box(368, 152, "fr"); label(444, 72, "Free", "big"); label(444, 96, "빈 곳", "sm");
+    rows.forEach((r, j) => {
+      const s = box(SX[j], SW, "sl"), cx = SX[j] + SW / 2;
+      label(cx, TOP - 10, `${6 + j * 4}번 칸`, "sm"); label(cx, 56, "S" + j, "big");
+      label(cx, 84, "at " + r.at); label(cx, 106, "len " + r.len);
+      const k = box(r.x, 46, "ky"), v = box(r.x + 46, r.w - 46, "vl");
+      label(r.x + r.w / 2, TOP - 10, `${r.at}번 칸`, "sm");
+      label(r.x + 23, 72, r.k, "big"); label(r.x + 23, 96, "키", "sm");
+      label(r.x + 46 + (r.w - 46) / 2, 72, r.v, "big"); label(r.x + 46 + (r.w - 46) / 2, 96, "값", "sm");
+      // 바깥 번호표일수록 아래로 돌아가 화살표가 겹치지 않는다
+      const deep = [265, 220, 175][j], tx = r.x + r.w / 2;
+      const a = add("path", {d: `M${cx} ${TOP + H} V${deep} H${tx} V${TOP + H + 4}`, class: "arr"});
+      const head = add("path", {d: `M${tx - 9} ${TOP + H + 16} L${tx} ${TOP + H + 3} L${tx + 9} ${TOP + H + 16}`, class: "arr"});
+      parts[j] = {s, k, v, a, head};
+    });
+    const tag = add("text", {x: 0, y: 292, class: "big"}, "");
+    function steps() {
+      const r = rows[i], slot = 6 + i * 4;
+      return [
+        {line:1, hot:["s"], say:`slot = 6 + ${i} × 4 = ${slot}\nS${i} 번호표가 놓인 칸 번호예요.`},
+        {line:2, hot:["s"], arrow:true, say:`at = get(${slot}) = ${r.at}\n번호표에 적힌 "내 데이터가 시작하는 칸"이에요. 화살표가 바로 at!`},
+        {line:3, hot:["s","k","v"], arrow:true, say:`len = get(${slot} + 2) = ${r.len}\n화살표 끝에서 ${r.len}칸이 이 줄의 데이터예요.`},
+        {line:4, hot:["k"], arrow:true, say:`get(at) = get(${r.at}) = ${r.k}\n데이터의 앞 2칸 = 키`},
+        {line:4, hot:["v"], arrow:true, say:`len - 2 = ${r.len - 2},  page + at + 2 = ${r.at + 2}번 칸\n키 뒤의 ${r.len - 2}칸 = 값  →  ${r.k}=${r.v}  ✓`},
+      ];
+    }
+    function draw() {
+      const all = steps(), s = all[n], p = parts[i];
+      root.querySelectorAll("[data-i]").forEach(b => b.setAttribute("aria-pressed", +b.dataset.i === i));
+      [1,2,3,4].forEach(j => $("l" + j).classList.toggle("on", s.line === j));
+      $("m-say").textContent = s.say; $("m-no").textContent = ` ${n + 1} / ${all.length}`;
+      $("m-prev").disabled = n === 0; $("m-next").disabled = n === all.length - 1;
+      Object.values(parts).forEach(q => { [q.s, q.k, q.v].forEach(e => e.classList.remove("hot")); [q.a, q.head].forEach(e => e.classList.remove("on")); });
+      s.hot.forEach(h => p[h].classList.add("hot"));
+      if (s.arrow) {
+        [p.a, p.head].forEach(e => { e.classList.add("on"); svg.insertBefore(e, tag); });
+        if (n === 1 && !calm) { const L = p.a.getTotalLength(); p.a.animate([{strokeDasharray: L, strokeDashoffset: L}, {strokeDasharray: L, strokeDashoffset: 0}], {duration: 1100, easing: "ease-in-out"}); }
+      }
+    }
+    const stop = () => { clearInterval(timer); timer = null; $("m-auto").textContent = "▶ 자동 재생"; };
+    $("m-next").onclick = () => { stop(); n++; draw(); };
+    $("m-prev").onclick = () => { stop(); n--; draw(); };
+    $("m-auto").onclick = () => {
+      if (timer) return stop();
+      if (n === steps().length - 1) { n = 0; draw(); }
+      $("m-auto").textContent = "⏸ 멈춤";
+      timer = setInterval(() => { if (n === steps().length - 1) return stop(); n++; draw(); }, 2200);
+    };
+    root.querySelectorAll("[data-i]").forEach(b => b.onclick = () => { stop(); i = +b.dataset.i; n = 0; draw(); });
+    draw();
+  })();
+  </script>
+    <div class="card" id="pg-shift">
+    <h4 style="margin-top:0">애니메이션: 번호표를 밀고 끼워 넣기</h4>
+    <style>
+      #pg-shift button{font:inherit;font-size:14px;padding:5px 12px;margin:0 4px 6px 0}
+      #pg-shift button[aria-pressed="true"]{outline:3px solid var(--hl)}
+      #pg-shift .code{font:13px/1.9 ui-monospace,monospace;background:var(--surface2);border-radius:10px;padding:8px 12px;overflow-x:auto;white-space:pre}
+      #pg-shift .code span{display:block;border-radius:5px;padding:0 4px}
+      #pg-shift .code span.on{background:var(--hl-soft);box-shadow:inset 3px 0 0 var(--hl)}
+      #pg-shift .say{font-size:17px;line-height:1.6;min-height:5em;white-space:pre-line;margin:10px 0}
+      #pg-shift .lab{font-size:12px;font-weight:700;margin:8px 0 4px}
+      #pg-shift .track{position:relative;height:86px}
+      #pg-shift .seat{position:absolute;top:0;width:110px;height:80px;border:2px dashed var(--line);border-radius:10px;font-size:11px;text-align:center;box-sizing:border-box;opacity:.7;padding-top:62px}
+      #pg-shift .chip{position:absolute;top:6px;width:98px;height:52px;border-radius:8px;border:3px solid;box-sizing:border-box;text-align:center;font:700 18px ui-monospace,monospace;line-height:46px;transition:left .9s ease-in-out,opacity .5s,top .9s}
+      #pg-shift .k30{border-color:var(--warn);background:var(--warn-soft);color:var(--warn)}
+      #pg-shift .k10{border-color:var(--leaf);background:var(--leaf-soft);color:var(--leaf)}
+      #pg-shift .k20{border-color:var(--inner);background:var(--inner-soft);color:var(--inner)}
+      #pg-shift .cur{outline:4px solid var(--hl);outline-offset:2px}
+      #pg-shift .cells{display:flex;gap:8px;justify-content:flex-end;min-height:48px}
+      #pg-shift .cells div{border:3px solid;border-radius:8px;padding:6px 12px;font:700 15px ui-monospace,monospace;transition:opacity .5s}
+      #pg-shift .vars{font:700 16px ui-monospace,monospace;background:var(--surface2);border-radius:10px;padding:8px 12px;margin-top:10px;min-height:1.6em}
+    </style>
+    <div><button type="button" data-s="0">① 30 넣기 (빈 페이지)</button><button type="button" data-s="1">② 10 넣기</button><button type="button" data-s="2">③ 20 넣기</button></div>
+    <div><button type="button" id="s-prev">← 이전</button><button type="button" id="s-next">다음 →</button><button type="button" id="s-auto">▶ 자동 재생</button><span class="small" id="s-no"></span></div>
+    <div class="code"><span id="q1">while (pos &lt; count) { if (other_key &gt; key) break; pos++; }</span><span id="q2">int slot = 6 + pos * 4;</span><span id="q3">memmove(page + slot + 4, page + slot, (count - pos) * 4);</span><span id="q4">put(slot, at);  put(slot + 2, len);</span></div>
+    <div class="say" id="s-say" aria-live="polite"></div>
+    <div class="lab">번호표 자리 (앞에서부터 0, 1, 2) — 색이 같은 셀을 가리켜요</div>
+    <div class="track" id="s-track"></div>
+    <div class="lab">셀 (뒤에서부터 쌓임. 한 번 놓으면 안 움직여요)</div>
+    <div class="cells" id="s-cells"></div>
+    <div class="vars" id="s-vars"></div>
+  </div>
+  <script>
+  (() => {
+    const root = document.getElementById("pg-shift"), $ = id => root.querySelector("#" + id);
+    const val = {30:"banana", 10:"apple", 20:"cherry"};
+    const cases = [{key:30, old:[]}, {key:10, old:[30]}, {key:20, old:[10, 30]}];
+    const X = p => 6 + p * 120;
+    let c = 2, n = 0, timer = null;
+    const mk = (cls, text) => { const d = document.createElement("div"); d.className = cls; d.textContent = text || ""; return d; };
+    [0,1,2].forEach(p => { const s = mk("seat", `${p}번 · ${6 + p * 4}번 칸`); s.style.left = p * 120 + "px"; $("s-track").append(s); });
+    const chips = {}, cells = {};
+    [30,10,20].forEach(k => { chips[k] = mk("chip k" + k, "→ " + k); $("s-track").append(chips[k]); });
+    [20,10,30].forEach(k => { cells[k] = mk("k" + k, `${k} | ${val[k]}`); $("s-cells").append(cells[k]); });
+    function steps() {
+      const {key, old} = cases[c], count = old.length;
+      const list = [{code:0, place:false, say:`${key}을(를) 넣어요. 지금 번호표는 ${count}장: ${count ? old.join(", ") : "없음"}`, vars:`key=${key}  count=${count}`},
+                    {code:0, place:true, say:`셀은 먼저 빈 곳 뒤쪽에 놓아요. (이 부분은 이미 만드셨어요)`, vars:`key=${key}  count=${count}`}];
+      let pos = 0;
+      for (; pos < count; pos++) {
+        const bigger = old[pos] > key;
+        list.push({code:1, place:true, cur:old[pos], say:`pos=${pos}번 번호표의 키는 ${old[pos]}.\n${old[pos]} > ${key} ?  ${bigger ? "예 → 멈춰요. 여기가 내 자리!" : "아니요 → 다음 자리로"}`, vars:`key=${key}  count=${count}  pos=${pos}`});
+        if (bigger) break;
+      }
+      const v = `key=${key}  count=${count}  pos=${pos}  뒤에 밀 장수 = count - pos = ${count - pos}`;
+      if (pos === count) list.push({code:1, place:true, say:`끝까지 봤어요. 나보다 큰 키가 없으니 맨 뒤: pos = ${pos}`, vars:v});
+      list.push({code:2, place:true, pos, say:`내 자리는 ${pos}번 → 칸 번호 ${6 + pos * 4}`, vars:v});
+      list.push({code:3, place:true, pos, shift:true, say: count - pos ? `memmove: ${pos}번부터 있는 ${count - pos}장이 한 칸씩 뒤로!\n한 장이 4바이트라 ${(count - pos) * 4}바이트를 옮겨요.` : `뒤에 있는 번호표가 없어요. 0바이트를 옮기니 아무 일도 안 일어나요.`, vars:v});
+      list.push({code:4, place:true, pos, shift:true, put:true, say:`빈 ${pos}번 자리에 ${key}의 번호표를 써요.\n번호표 순서: ${[...old.slice(0, pos), key, ...old.slice(pos)].join(", ")}  ✓`, vars:v});
+      return list;
+    }
+    function draw() {
+      const all = steps(), s = all[n], {key, old} = cases[c];
+      root.querySelectorAll("[data-s]").forEach(b => b.setAttribute("aria-pressed", +b.dataset.s === c));
+      [1,2,3,4].forEach(j => $("q" + j).classList.toggle("on", s.code === j));
+      $("s-say").textContent = s.say; $("s-vars").textContent = s.vars; $("s-no").textContent = ` ${n + 1} / ${all.length}`;
+      $("s-prev").disabled = n === 0; $("s-next").disabled = n === all.length - 1;
+      [30,10,20].forEach(k => {
+        const at = old.indexOf(k), chip = chips[k];
+        let seat = at, visible = at >= 0;
+        if (s.shift && at >= s.pos) seat = at + 1;
+        if (k === key) { visible = !!s.put; seat = s.pos ?? 0; }
+        chip.style.opacity = visible ? 1 : 0;
+        chip.style.left = X(Math.max(seat, 0)) + "px";
+        chip.classList.toggle("cur", s.cur === k);
+        cells[k].style.opacity = at >= 0 || (k === key && s.place) ? 1 : 0;
+      });
+    }
+    const stop = () => { clearInterval(timer); timer = null; $("s-auto").textContent = "▶ 자동 재생"; };
+    $("s-next").onclick = () => { stop(); n++; draw(); };
+    $("s-prev").onclick = () => { stop(); n--; draw(); };
+    $("s-auto").onclick = () => {
+      if (timer) return stop();
+      if (n === steps().length - 1) { n = 0; draw(); }
+      $("s-auto").textContent = "⏸ 멈춤";
+      timer = setInterval(() => { if (n === steps().length - 1) return stop(); n++; draw(); }, 2200);
+    };
+    root.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { stop(); c = +b.dataset.s; n = 0; draw(); });
+    draw();
+  })();
+  </script>
   <div class="qa" id="d2-dump">
     <div class="qh">D2 · 실험 1</div>
     <div class="qq">실제 파일에서 apple 찾기</div>
@@ -1214,18 +1424,21 @@ xxd -s 8232 -l 12 -g 1 oakdb.data     # ② 슬롯 (8192 + 40)</pre>
     btns.children[3].click();
   })();
   </script>
-  <div class="qa" id="d3-split">
-    <div class="qh">D3 · 실험 1</div>
-    <div class="qq">페이지가 갈라지는 순간 보기</div>
-    <p>값이 900글자인 줄은 셀 하나가 약 930바이트라, 한 페이지에 몇 개 못 들어갑니다. 원본 복사본 <code>db-split</code>에 4줄을 넣고, 그다음 1줄을 더 넣습니다.</p>
-    <p><b>터미널 1</b></p>
-    <pre>cd ~/OakDB
-./target/debug/oakdb serve --data study/labs/d1/db-split</pre>
-    <p><b>터미널 2</b></p>
-    <pre>cd ~/OakDB
-./target/debug/oakdb cli &lt; study/labs/d1/db-split/four.sql</pre>
-    <p>터미널 1에서 <code>Ctrl-C</code> → <code>ls -l study/labs/d1/db-split</code>로 크기 확인. 그다음 서버를 다시 켜고 <code>fifth.sql</code>을 넣은 뒤 <code>Ctrl-C</code>, 다시 확인.</p>
-    <p><b>먼저 예상:</b> 4줄 뒤와 5번째 줄 뒤, <code>oakdb.data</code>는 각각 몇 바이트일까요? 5번째에서 페이지는 몇 장 늘까요?</p>
+  <div class="qa" id="d2-lab">
+    <div class="qh">D2 · 직접 구현 (12/26)</div>
+    <div class="qq">C++로 256바이트 slotted page 만들기</div>
+    <p>파일: <code>study/labs/d2/page.cpp</code> · 빌드: <code>c++ -std=c++17 -Wall -Wextra -o page page.cpp &amp;&amp; ./page</code></p>
+    <pre>[0..2) 줄 개수   [2..4) 셀 시작   [4..6) 구멍 크기
+[6..  ) 슬롯(위치 2, 길이 2) →        ← 셀(키 2, 값)</pre>
+    <table style="width:100%">
+      <tr><th align="left">단계</th><th align="left">만들 것</th><th align="left">확인</th></tr>
+      <tr><td>1</td><td><code>init</code></td><td>셀 시작 = 256</td></tr>
+      <tr><td>2</td><td><code>insert</code></td><td>30, 10, 20 순서로 넣기</td></tr>
+      <tr><td>3</td><td><code>dump</code></td><td>10, 20, 30으로 나옴</td></tr>
+      <tr><td>4</td><td><code>remove_key</code></td><td>개수가 줄고 구멍이 늘어남, 셀 시작은 그대로</td></tr>
+      <tr><td>5</td><td><code>compact</code></td><td>구멍 0, 셀 시작이 커짐, 내용은 그대로</td></tr>
+    </table>
+    <p>마지막 시험: <b>긴 값으로 꽉 채우고 → 가운데를 지우고 → 새 줄이 안 들어가는 것 → <code>compact</code> 뒤에는 들어가는 것</b></p>
   </div>
 </section>
 <section class="ch" id="trail">
@@ -1294,6 +1507,99 @@ xxd -s 8232 -l 12 -g 1 oakdb.data     # ② 슬롯 (8192 + 40)</pre>
 })();
 </script>
 </section>
+<section class="ch" id="rust">
+<h2>8. 코드 읽다 만난 Rust</h2>
+  <div class="qa" id="rs-type-after">
+    <div class="qh">내가 물은 것</div>
+    <div class="qq">왜 요즘 언어는 타입을 뒤에 써?</div>
+    <div class="card"><pre class="mono">C / Java   int count = 0;
+Rust       let count: i32 = 0;      let count = 0;   ← 타입 생략</pre></div>
+    <p>① <b>생략하기 쉬워요.</b> 타입을 컴파일러가 알아내면 <code>: i32</code>만 빼면 됩니다. ② <b>이름이 같은 자리에서 시작</b>해서, 타입이 길어도 눈으로 이름을 찾기 좋아요. ③ <code>let</code> 다음이 이름이라 컴파일러가 해석하기 쉬워요. C는 <code>int (*f)(int)</code>처럼 이름이 타입 속에 파묻힙니다. Go, Kotlin, Swift, TypeScript도 뒤에 씁니다.</p>
+  </div>
+  <div class="qa" id="rs-borrow">
+    <div class="qh">내가 물은 것</div>
+    <div class="qq"><code>&amp;</code>는 뭐고, 컴파일러가 빌림 규칙을 검사한다는 게 무슨 말이야?</div>
+    <p><code>&amp;x</code>는 <b>주인은 그대로 두고 잠깐 빌려주기</b>예요. C++의 참조와 비슷한데, 컴파일러가 규칙을 강제합니다.</p>
+    <table style="width:100%">
+      <tr><th align="left">규칙</th><th align="left">도서관에 비유하면</th></tr>
+      <tr><td><code>&amp;x</code>(읽기)는 여럿이 동시에 가능</td><td>여러 명이 같이 보는 것은 괜찮음</td></tr>
+      <tr><td><code>&amp;mut x</code>(쓰기)는 혼자만</td><td>누가 고치는 동안에는 아무도 못 봄</td></tr>
+      <tr><td>빌린 것은 주인보다 오래 못 삼</td><td>책이 폐기된 뒤에 대출증을 쓸 수 없음</td></tr>
+    </table>
+    <div class="card"><pre class="mono">let mut v = vec![1, 2, 3];
+let first = &amp;v[0];      // 읽으려고 빌림
+v.push(4);              // ✗ 컴파일 오류: 빌려준 동안 고칠 수 없음
+println!("{first}");</pre></div>
+    <p class="small">C++에서는 같은 코드가 컴파일되고, <code>push_back</code>으로 메모리가 옮겨지면 <code>first</code>가 사라진 곳을 가리킬 수 있어요. 이 예시는 여기서 직접 돌려 보지는 않았습니다.</p>
+  </div>
+  <div class="qa" id="rs-match">
+    <div class="qh">내가 물은 것</div>
+    <div class="qq"><code>Db::open</code>이 OK면 db에 담고, 에러면 fail을 돌려주는 거야?</div>
+    <div class="card"><pre class="mono">let db = match Db::open(&amp;data) {          // data를 빌려주고 열어 본다
+    Ok(db) => db,                         // 성공: 상자에서 꺼낸 값이 db
+    Err(e) => return fail(format!(...)),  // 실패: serve() 자체가 여기서 끝
+};</pre></div>
+    <p>맞아요. <code>open</code>은 <code>Result</code>라는 상자(<code>Ok(값)</code> 또는 <code>Err(이유)</code>)를 돌려주고, <code>match</code>가 상자를 열어요. <code>return</code>은 <code>match</code>만이 아니라 <b>함수 <code>serve()</code></b>를 끝냅니다.</p>
+  </div>
+  <div class="qa" id="rs-lock">
+    <div class="qh">내가 물은 것</div>
+    <div class="qq">파일에 어떻게 잠금을 걸어?</div>
+    <p><b>운영체제에 부탁합니다.</b> 유닉스의 <code>flock</code> 시스템 콜이에요. "이 열린 파일은 내가 쓰는 중"이라고 커널에 표시를 남깁니다. 화장실 문의 "사용 중" 표시와 같아요.</p>
+    <div class="card"><pre class="mono">file.try_lock()                       fs.rs:164  → Rust 표준 File::try_lock → flock
+
+서버 A  try_lock → 성공
+서버 B  try_lock → WouldBlock → Error::AlreadyOpen   (기다리지 않고 바로 실패)
+서버 A  종료 또는 kill -9 → 커널이 파일을 닫으며 잠금도 풂</pre></div>
+    <p>파일 내용을 막는 벽은 아니에요. <b>같이 잠금을 확인하는 프로그램끼리만</b> 지켜집니다(advisory lock). <code>cat</code>으로 읽는 것은 막지 못해요.</p>
+    <p class="small"><code>map_err</code>는 운영체제의 오류를 OakDB의 오류 종류로 바꾸고, 끝의 <code>?</code>는 오류면 여기서 함수를 끝냅니다. <code>fs/sim.rs</code>에 있는 <code>try_lock</code>은 테스트용 가짜 디스크의 것입니다.</p>
+  </div>
+</section>
+<h2 class="day" id="day-d3">D3 · 12/26 · B+Tree</h2>
+<section class="ch" id="split">
+  <h2>9. 갈라지고, 옆으로 읽기</h2>
+  <div class="qa" id="d3-split">
+    <div class="qh">D3 · 실험 1</div>
+    <div class="qq">페이지가 갈라지는 순간 보기</div>
+    <p>값이 900글자인 줄은 셀 하나가 약 930바이트라, 한 페이지에 몇 개 못 들어갑니다. 원본 복사본 <code>db-split</code>에 4줄을 넣고, 그다음 1줄을 더 넣습니다.</p>
+    <p><b>터미널 1</b></p>
+    <pre>cd ~/OakDB
+./target/debug/oakdb serve --data study/labs/d1/db-split</pre>
+    <p><b>터미널 2</b></p>
+    <pre>cd ~/OakDB
+./target/debug/oakdb cli &lt; study/labs/d1/db-split/four.sql</pre>
+    <p>터미널 1에서 <code>Ctrl-C</code> → <code>ls -l study/labs/d1/db-split</code>로 크기 확인. 그다음 서버를 다시 켜고 <code>fifth.sql</code>을 넣은 뒤 <code>Ctrl-C</code>, 다시 확인.</p>
+    <p><b>먼저 예상:</b> 4줄 뒤와 5번째 줄 뒤, <code>oakdb.data</code>는 각각 몇 바이트일까요? 5번째에서 페이지는 몇 장 늘까요?</p>
+  </div>
+  <div class="qa" id="d3-range">
+    <div class="qh">D3 · 개념 2</div>
+    <div class="qq">범위 조회: "3번부터 전부"는 어떻게 읽을까?</div>
+    <p><b>문제:</b> 3번부터 6번까지를 하나씩 루트에서 다시 찾으면 같은 길을 네 번 내려가요.</p>
+    <p><b>해결:</b> 시작점만 한 번 내려가서 찾고, 그 뒤는 <b>옆으로</b> 읽어요.</p>
+    <p><code>db-split</code>의 실제 모양 (표 정보 2줄은 생략):</p>
+    <pre>                 [4번 안내: 4]
+               /               \
+   [2번: 1 2 3]  ── 형제 ──▶  [3번: 4 5 6]
+
+SELECT id FROM fruit WHERE id &gt;= 3;
+① 4번에서 "3 &lt; 4 → 왼쪽"       (seek: 루트 → 리프 한 번)
+② 2번에서 3을 읽음
+③ 2번이 끝남 → 형제 번호 3으로   (next_entry)
+④ 4, 5, 6을 읽고, 형제가 없으면 끝</pre>
+    <p>코드: <code>planner.rs:283</code> <code>narrow</code>(WHERE를 키 범위로) → <code>tree.rs</code>의 <code>seek</code>, <code>next_entry</code>. 교재 14.3.</p>
+  </div>
+  <div class="qa" id="d3-gone">
+    <div class="qh">D3 · 실험 2</div>
+    <div class="qq">4·5·6을 지우면? (내 결과: 파일 크기 20480 그대로)</div>
+    <pre>지우기 전                      지운 뒤
+      [4번 안내]                 [2번 리프: 1 2 3]   ← 이것이 새 루트
+      /        \
+ [2번: 1 2 3] [3번: 4 5 6]       4번(빈) → 3번(빈)   ← 빈 페이지 목록</pre>
+    <p>오른쪽 리프가 <b>완전히 비어서</b> 떼어 냈고, 갈림길이 없어진 안내 페이지도 필요 없어져 <b>트리가 1층으로</b> 돌아왔어요.</p>
+    <p>파일은 줄이지 않아요. 빈 페이지 두 장은 <b>목록으로 이어 두었다가</b> 다음에 페이지가 필요할 때 다시 씁니다. <code>malloc</code>의 free list와 같은 생각입니다.</p>
+    <p class="small">교재의 B+Tree는 절반보다 비면 합치지만, OakDB는 <b>완전히 빌 때만</b> 떼어 냅니다(<code>tree.rs</code>의 <code>delete</code>).</p>
+  </div>
+</section>
+
 </div>
 </body>
 </html>

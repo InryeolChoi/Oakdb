@@ -6,3 +6,4 @@ oakdb.wal
 oakdb.wal.cut
 .Rhistory
 labs/d1/*/*.sql
+labs/d2/page
