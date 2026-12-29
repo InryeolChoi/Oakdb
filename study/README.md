@@ -13,7 +13,12 @@ OakDB v1을 교재로 데이터베이스와 CS를 배운다. 목표는 프로젝
 | [blog/01-sql-to-disk.md](blog/01-sql-to-disk.md) | 블로그 1편 초안 |
 | [blog/02-inside-a-page.md](blog/02-inside-a-page.md) | 블로그 2편 초안: 페이지 안, Rust 문법 |
 | [blog/03-btree-and-my-page.md](blog/03-btree-and-my-page.md) | 블로그 3편 초안: 범위 조회, 삭제, 직접 만든 페이지 |
-| [labs/d2/page.cpp](labs/d2/page.cpp) | 직접 작성한 256바이트 slotted page |
+| [blog/04-wal-commit-recover.md](blog/04-wal-commit-recover.md) | 블로그 4편: WAL, commit과 recover 직접 만들기 |
+| [blog/05-transactions-isolation.md](blog/05-transactions-isolation.md) | 블로그 5편 초안: 스냅샷 격리, write skew, PostgreSQL 비교 |
+| [images/](images/) | 블로그에 넣은 실험 화면 |
+| [labs/d2/page.cpp](labs/d2/page.cpp) | 직접 작성한 256바이트 slotted page (선언 `page.hpp`, 실행 `main.cpp`) |
+| [labs/d4/wal.cpp](labs/d4/wal.cpp) | 직접 작성한 `commit`·`recover` |
+| [labs/d4/crash.sh](labs/d4/crash.sh) | 커밋 중에 `kill -9`를 보내는 실험 |
 | [serve.rs](serve.rs) | 학습 노트(/)와 그림책(/guide)을 localhost로 띄우기 |
 
 ## 학습 지도 (12/24 ~ 12/31, 약 21시간)

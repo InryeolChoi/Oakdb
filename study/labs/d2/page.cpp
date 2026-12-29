@@ -1,8 +1,8 @@
-#include <cstdint>
+// 구현. 선언은 page.hpp
+#include "page.hpp"
 #include <cstdio>
 #include <cstring>
 
-constexpr int PAGE_SIZE = 256;
 uint8_t page[PAGE_SIZE];
 
 void put(int at, uint16_t v) {
@@ -37,7 +37,6 @@ void insert(uint16_t key, const char *value) {
         if (other_key > key) break;         // 나보다 크면 여기가 내 자리
         pos++;
     }
-    printf("key %d -> pos %d\n", key, pos);  // 확인용
 
     int slot = 6 + pos * 4;
     memmove(page + slot + 4, page + slot, (count - pos) * 4); // 밀어내기
@@ -100,16 +99,4 @@ void compact() {
     }
     put(2, end);                                        // ④ free_end
     put(4, 0);                                          // frag
-}
-
-int main() {
-    init();
-    insert(30, "banana");
-    insert(10, "apple");
-    insert(20, "cherry");
-    dump();
-    remove_key(20);
-    compact();
-    dump();
-    return 0;
 }

@@ -109,3 +109,20 @@
 - **[실험(나)]** C++ 256바이트 slotted page 직접 작성 (`study/labs/d2/page.cpp`): `init`, `insert`(키 순서 유지), `dump`, `remove_key`, `compact`. 삭제 뒤 `free_end=233 frag=8`, compact 뒤 `free_end=241 frag=0`
 - 남은 것: `insert`의 자리 확인, "공간은 있는데 못 넣는" 상황 직접 만들기, 교재 14.3·14.4
 - **[나]** compact는 파편화 해결로 이해
+
+## D4 (12/27)
+
+- **[개념]** WAL, 커밋 도장, `fsync`, 체크포인트를 송금 예시와 학습 노트 애니메이션으로 공부
+- **[나]** 질문: "WAL도 B+Tree인가", "벡터인가", "`write`가 실패하면?", "찌꺼기를 지우는 부분도 있어야 하지 않나", "내 `commit()`이 트랜잭션 커밋과 같은가"
+- **[실험(나)]** C++ `commit`·`recover` 작성 (`study/labs/d4/wal.cpp`, AI가 빈칸 틀 제공): 커밋 1개 258바이트, 2개 516바이트, 400바이트로 자르면 첫 커밋만 복원
+- **[실험]** `crash.sh`(AI 작성, Claude가 실행): `ftruncate` 전에는 뒤의 커밋 2개가 사라짐(1031바이트), 넣은 뒤 보존(774바이트)
+- 바꾼 것: D4 직접 구현을 Java에서 C++로
+- 남은 것: D4 완료 기준 가운데 "OakDB에 undo가 필요 없는 이유" 직접 답하기, `wal.rs`의 `replay`와 비교, `commit_len` 실험, D5 (OakDB 복구 코드), 교재 19.1~19.5
+
+## D6 (12/29~30)
+
+- **[개념]** 스냅샷 격리("BEGIN은 사진 찍기"), lost update, write skew, `FOR UPDATE`, `SERIALIZABLE`
+- **[나]** 질문: "뮤텍스처럼 막아야 하는 것 아닌가", "그럼 사용자의 몫인가", "오라클이 뚫리는데 은행이 왜 쓰나", "`SERIALIZABLE`은 자바 `synchronized` 같다"
+- **[실험(나)]** OakDB: 같은 줄 갱신 → 나중 커밋 `ERROR 0x20`; 다른 줄 → 둘 다 OK, 당직 0명; `board` 도장 줄을 함께 고치면 거절
+- **[실험(나)]** PostgreSQL 17 (Docker): `FOR UPDATE`는 B가 대기한 뒤 1줄; `SERIALIZABLE`은 B의 커밋 거절 (사진 `study/images/`)
+- 남은 것: 교재 17.8, 18.1, 18.2, 18.8; D6 완료 기준 가운데 "충돌 기록을 언제 지우나"; D5, D7, D8
