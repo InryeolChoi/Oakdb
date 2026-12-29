@@ -407,7 +407,7 @@ section.ch{scroll-margin-top:60px}
 <style>h2.day{margin:48px 0 8px;padding:10px 14px;border-radius:10px;background:var(--surface2);border-left:6px solid var(--hl)}</style>
 </head>
 <body>
-<nav class="topnav"><div class="wrap"><a href="#toc">목차</a><a href="#day-d1">D1 지도</a><a href="#day-d2">D2 페이지와 저장 구조</a><a href="#day-d3">D3 B+Tree</a><a href="/guide">📖 기존 그림책</a></div></nav>
+<nav class="topnav"><div class="wrap"><a href="#toc">목차</a><a href="#day-d1">D1 지도</a><a href="#day-d2">D2 페이지와 저장 구조</a><a href="#day-d3">D3 B+Tree</a><a href="#day-d4">D4 WAL</a><a href="#day-d6">D6 트랜잭션</a><a href="/guide">📖 기존 그림책</a></div></nav>
 <div class="wrap">
 <h1>나의 학습 노트</h1>
 <p>공부하면서 다룬 개념과 내가 물은 것만 모읍니다.</p>
@@ -428,7 +428,13 @@ section.ch{scroll-margin-top:60px}
   <div class="card"><h4 style="margin-top:0"><a href="#day-d3">D3 · 12/26 · B+Tree</a></h4><ul>
     <li><a href="#split">9. 갈라지고, 옆으로 읽기</a><ul><li><a href="#d3-split">페이지가 갈라지는 순간 보기</a></li><li><a href="#d3-gone">4·5·6을 지우면?</a></li><li><a href="#d3-range">범위 조회: "3번부터 전부"는 어떻게 읽을까?</a></li></ul></li>
   </ul></div>
-  <div class="card"><h4 style="margin-top:0">앞으로</h4><ul><li>D4·D5 · 12/27 · WAL, 체크포인트와 복구</li><li>D6 · 12/28 · 트랜잭션과 스냅샷 격리</li><li>D7 · 12/29 · 동시성과 그룹 커밋</li><li>D8 · 12/30 · SQL 처리, 상용 DB 비교</li><li>D9 · 12/31 · 종합 실험, 복습, 블로그</li></ul></div>
+  <div class="card"><h4 style="margin-top:0"><a href="#day-d4">D4 · 12/27 · 장부(WAL)와 내구성</a></h4><ul>
+    <li><a href="#wal">10. 쓰다가 전원이 꺼지면</a><ul><li><a href="#d4-why">왜 데이터 파일을 바로 고치면 안 될까?</a></li><li><a href="#pg-wal">애니메이션: 아무 때나 전원을 꺼 보세요</a></li><li><a href="#pg-walfmt">눌러 보기: oakdb.wal 속</a></li></ul></li>
+  </ul></div>
+  <div class="card"><h4 style="margin-top:0"><a href="#day-d6">D6 · 12/29 · 트랜잭션과 스냅샷</a></h4><ul>
+    <li><a href="#txn">11. 둘이 동시에 고치면</a><ul><li><a href="#pg-txn">BEGIN = 사진 찍기</a></li></ul></li>
+  </ul></div>
+  <div class="card"><h4 style="margin-top:0">앞으로</h4><ul><li>D5 · 12/27~28 · 체크포인트와 복구</li><li>D6 · 12/28 · 트랜잭션과 스냅샷 격리</li><li>D7 · 12/29 · 동시성과 그룹 커밋</li><li>D8 · 12/30 · SQL 처리, 상용 DB 비교</li><li>D9 · 12/31 · 종합 실험, 복습, 블로그</li></ul></div>
 </section>
 <h2 class="day" id="day-d1">D1 · 12/24 · 지도: SQL 한 문장 따라가기</h2>
 <section class="ch" id="why">
@@ -1600,6 +1606,200 @@ SELECT id FROM fruit WHERE id &gt;= 3;
   </div>
 </section>
 
+<h2 class="day" id="day-d4">D4 · 12/27 · 장부(WAL)와 내구성</h2>
+<section class="ch" id="wal">
+  <h2>10. 쓰다가 전원이 꺼지면</h2>
+  <div class="qa" id="d4-why">
+    <div class="qh">D4 · 개념 1</div>
+    <div class="qq">왜 데이터 파일을 바로 고치면 안 될까?</div>
+    <p>A가 B에게 1만 원을 보내면 <b>두 곳</b>을 고쳐야 해요. 그런데 디스크는 둘을 <b>한 번에</b> 써 주지 않아요. 그 사이에 전원이 꺼지면 반만 바뀝니다.</p>
+    <p><b>해결:</b> 고치기 전에 <b>"이렇게 바꿀 것"을 장부에 먼저</b> 적고, 끝에 <code>COMMIT</code> 도장을 찍어요. 이것이 WAL(Write-Ahead Log)입니다.</p>
+    <p class="small">OakDB는 장부에 바뀐 줄이 아니라 <b>바뀐 페이지 전체</b>를 적습니다. 교재 19.1~19.3.</p>
+  </div>
+  <div class="card" id="pg-wal">
+    <h4 style="margin-top:0">애니메이션: 아무 때나 전원을 꺼 보세요</h4>
+    <style>
+      #pg-wal button{font:inherit;font-size:14px;padding:5px 12px;margin:0 4px 6px 0}
+      #pg-wal button[aria-pressed="true"]{outline:3px solid var(--hl)}
+      #pg-wal .lab{font-size:12px;font-weight:700;margin:10px 0 4px}
+      #pg-wal .strip{display:flex;gap:6px;min-height:54px}
+      #pg-wal .c{border:2.5px solid var(--line);border-radius:8px;padding:6px 14px;font:700 16px ui-monospace,monospace;text-align:center;min-width:110px;transition:all .5s;display:flex;align-items:center;justify-content:center}
+      #pg-wal .data .c{border-color:var(--leaf);background:var(--leaf-soft)}
+      #pg-wal .log .c{border-color:var(--inner);background:var(--inner-soft)}
+      #pg-wal .c.empty{border-style:dashed;background:none;opacity:.4}
+      #pg-wal .c.new{outline:4px solid var(--hl);outline-offset:1px}
+      #pg-wal .say{font-size:17px;line-height:1.6;min-height:5em;white-space:pre-line;background:var(--surface2);border-radius:10px;padding:8px 14px;margin-top:10px}
+      #pg-wal .say.bad{background:var(--warn-soft)}
+    </style>
+    <div><button type="button" data-m="direct">① 바로 고치기</button><button type="button" data-m="wal">② 장부 먼저</button></div>
+    <div><button type="button" id="w-next">다음 →</button><button type="button" id="w-cut">⚡ 지금 전원 끄기</button><button type="button" id="w-reset">처음부터</button></div>
+    <div class="lab">장부 파일 (oakdb.wal) — 뒤에 덧붙이기만 함</div>
+    <div class="strip log" id="w-log"></div>
+    <div class="lab">데이터 파일 (oakdb.data)</div>
+    <div class="strip data" id="w-data"></div>
+    <div class="say" id="w-say" aria-live="polite"></div>
+  </div>
+  <script>
+  (() => {
+    const root = document.getElementById("pg-wal"), $ = id => root.querySelector("#" + id);
+    const flows = {
+      direct: [
+        {a:1,b:0,log:0,say:"처음: A에게 1만 원, B에게 0원. A → B로 1만 원을 보냅니다."},
+        {a:0,b:0,log:0,hit:"a",say:"data의 A를 0원으로 고쳤어요."},
+        {a:0,b:1,log:0,hit:"b",say:"data의 B를 1만 원으로 고쳤어요. 끝!"},
+      ],
+      wal: [
+        {a:1,b:0,log:0,say:"처음: A에게 1만 원, B에게 0원. 데이터는 아직 안 건드려요."},
+        {a:1,b:0,log:1,hit:"l0",say:"장부에 \"A = 0\"을 적어요."},
+        {a:1,b:0,log:2,hit:"l1",say:"장부에 \"B = 1만\"을 적어요."},
+        {a:1,b:0,log:3,hit:"l2",say:"COMMIT 도장 + sync(디스크에 확실히).\n여기가 \"성공했어요\"라고 답해도 되는 순간!"},
+        {a:0,b:0,log:3,hit:"a",say:"이제 천천히 data로 옮겨요: A."},
+        {a:0,b:1,log:3,hit:"b",say:"B도 옮겼어요. (이 옮기기가 체크포인트)"},
+      ],
+    };
+    let mode = "direct", n = 0, dead = false;
+    const cell = (text, on, hit) => { const d = document.createElement("div"); d.className = "c" + (on ? "" : " empty") + (hit ? " new" : ""); d.textContent = text; return d; };
+    const won = v => v ? "1만" : "0";
+    function draw(msg, bad) {
+      const s = flows[mode][n];
+      root.querySelectorAll("[data-m]").forEach(b => b.setAttribute("aria-pressed", b.dataset.m === mode));
+      $("w-log").replaceChildren(...["A = 0", "B = 1만", "COMMIT"].map((t, i) => cell(i < s.log ? t : "·", i < s.log, s.hit === "l" + i)));
+      $("w-data").replaceChildren(cell("A : " + won(s.a), true, s.hit === "a"), cell("B : " + won(s.b), true, s.hit === "b"));
+      $("w-say").textContent = msg || s.say;
+      $("w-say").classList.toggle("bad", !!bad);
+      $("w-next").disabled = dead || n === flows[mode].length - 1;
+      $("w-cut").disabled = dead;
+    }
+    function cut() {
+      const s = flows[mode][n]; dead = true; let msg, bad = false;
+      if (mode === "direct") {
+        if (n === 1) { msg = "⚡ 다시 켜 보니 A도 0원, B도 0원.\n1만 원이 사라졌어요! 어디까지 했는지 알 방법도 없어요."; bad = true; }
+        else msg = n === 0 ? "⚡ 아직 아무것도 안 했어요. 처음 상태 그대로." : "⚡ 다 끝난 뒤라 괜찮아요. (운이 좋았던 것)";
+      } else if (s.log < 3) {
+        msg = `⚡ 다시 켜 보니 COMMIT 도장이 없어요.\n→ 장부의 ${s.log}줄은 버려요. A 1만, B 0: 없던 일. 안전!`;
+      } else {
+        msg = "⚡ COMMIT 도장이 있어요.\n→ 장부대로 다시 적용해요: A 0, B 1만. 안전!"; n = flows.wal.length - 1;
+      }
+      draw(msg, bad);
+    }
+    const reset = () => { n = 0; dead = false; draw(); };
+    $("w-next").onclick = () => { n++; draw(); };
+    $("w-cut").onclick = cut;
+    $("w-reset").onclick = reset;
+    root.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { mode = b.dataset.m; reset(); });
+    reset();
+  })();
+  </script>
+  <div class="card" id="pg-walfmt">
+    <h4 style="margin-top:0">눌러 보기: oakdb.wal 속 (내 실험: INSERT 뒤 12474바이트)</h4>
+    <style>
+      #pg-walfmt .strip{display:flex;gap:4px;flex-wrap:wrap;margin:8px 0}
+      #pg-walfmt .strip button{font:700 13px ui-monospace,monospace;border:2.5px solid;border-radius:8px;padding:8px 10px;background:var(--surface2);color:inherit;cursor:pointer}
+      #pg-walfmt .strip button small{display:block;font-weight:400;opacity:.65}
+      #pg-walfmt .h{border-color:var(--line)}
+      #pg-walfmt .p{border-color:var(--inner);background:var(--inner-soft)!important}
+      #pg-walfmt .m{border-color:var(--leaf);background:var(--leaf-soft)!important}
+      #pg-walfmt button[aria-pressed="true"]{outline:4px solid var(--hl)}
+      #pg-walfmt .inside{display:flex;gap:2px;margin:10px 0;min-height:52px}
+      #pg-walfmt .inside div{border:2px solid var(--line);border-radius:6px;padding:4px 8px;font:13px ui-monospace,monospace;text-align:center;background:var(--surface2)}
+      #pg-walfmt .inside small{display:block;opacity:.65}
+      #pg-walfmt .say{background:var(--surface2);border-radius:10px;padding:8px 14px;white-space:pre-line;min-height:3.4em}
+    </style>
+    <div class="strip" id="f-strip"></div>
+    <div class="lab small">고른 기록의 속 (숫자는 바이트 수)</div>
+    <div class="inside" id="f-in"></div>
+    <div class="say" id="f-say" aria-live="polite"></div>
+  </div>
+  <script>
+  (() => {
+    const root = document.getElementById("pg-walfmt"), $ = id => root.querySelector("#" + id);
+    const head = {t:"머리", size:36, c:"h", parts:[["magic",8],["checkpoint",8],["db_id",8],["salt",8],["crc",4]], say:"이 파일이 WAL이고, 어느 DB의 것인지 적어요."};
+    const page = who => ({t:"페이지", size:4109, c:"p", parts:[["종류 1",1],["페이지 번호",8],["페이지 통째로",4096],["crc",4]], say:`${who}\n바뀐 "줄"이 아니라 바뀐 "페이지 한 장"을 통째로 적어요.`});
+    const commit = who => ({t:"COMMIT", size:37, c:"m", parts:[["종류 2",1],["root",8],["page_count",8],["free_head",8],["free_count",8],["crc",4]], say:`${who}\n도장이에요. 지금 루트가 몇 번 페이지인지도 함께 적어요.`});
+    const list = [head, page("DB를 만들 때"), commit("DB를 만들 때"), page("CREATE TABLE"), commit("CREATE TABLE"), page("INSERT apple"), commit("INSERT apple")];
+    list.forEach((r, i) => {
+      const b = document.createElement("button"); b.type = "button"; b.className = r.c;
+      const s = document.createElement("small"); s.textContent = r.size; b.append(r.t, s);
+      b.onclick = () => show(i); $("f-strip").append(b);
+    });
+    function show(i) {
+      const r = list[i];
+      [...$("f-strip").children].forEach((b, j) => b.setAttribute("aria-pressed", j === i));
+      $("f-in").replaceChildren(...r.parts.map(([name, n]) => { const d = document.createElement("div"); d.style.flex = n > 100 ? "1" : "none"; const s = document.createElement("small"); s.textContent = n; d.append(name, s); return d; }));
+      const at = list.slice(0, i).reduce((a, x) => a + x.size, 0);
+      $("f-say").textContent = `${at}번 바이트부터 ${r.size}바이트.\n${r.say}`;
+    }
+    show(5);
+  })();
+  </script>
+</section>
+<h2 class="day" id="day-d6">D6 · 12/29 · 트랜잭션과 스냅샷</h2>
+<section class="ch" id="txn">
+  <h2>11. 둘이 동시에 고치면</h2>
+  <div class="card" id="pg-txn">
+    <h4 style="margin-top:0">BEGIN = 사진 찍기</h4>
+    <style>
+      #pg-txn button{font:inherit;font-size:14px;padding:5px 12px;margin:0 4px 6px 0}
+      #pg-txn button[aria-pressed="true"]{outline:3px solid var(--hl)}
+      #pg-txn .row{display:flex;gap:10px;margin:10px 0}
+      #pg-txn .box{flex:1;border:2.5px solid var(--line);border-radius:10px;padding:8px;text-align:center;min-height:104px}
+      #pg-txn .box.db{border-color:var(--leaf);background:var(--leaf-soft)}
+      #pg-txn .box.new{outline:4px solid var(--hl)}
+      #pg-txn .who{font-size:13px;font-weight:700}
+      #pg-txn .val{font:700 30px ui-monospace,monospace;margin:6px 0}
+      #pg-txn .sub{font-size:13px;opacity:.75}
+      #pg-txn .say{font-size:17px;line-height:1.6;min-height:3.4em;white-space:pre-line;background:var(--surface2);border-radius:10px;padding:8px 14px}
+    </style>
+    <div><button type="button" data-m="write">① 둘 다 고치기 (내가 한 실험)</button><button type="button" data-m="read">② B는 읽기만</button></div>
+    <div><button type="button" id="t-next">다음 →</button><button type="button" id="t-reset">처음부터</button></div>
+    <div class="row"><div class="box" id="t-a"></div><div class="box db" id="t-db"></div><div class="box" id="t-b"></div></div>
+    <div class="say" id="t-say" aria-live="polite"></div>
+  </div>
+  <script>
+  (() => {
+    const root = document.getElementById("pg-txn"), $ = id => root.querySelector("#" + id);
+    // [db, A의 사진, B의 사진, 빛낼 칸, 설명]
+    const flows = {
+      write: [
+        [100, null, null, "", "처음: 확정된 잔액은 100."],
+        [100, 100, null, "a", "A: BEGIN → 사진 찰칵 (100)"],
+        [100, 100, 100, "b", "B: BEGIN → 사진 찰칵 (100)"],
+        [100, 150, 100, "a", "A: 150으로 고침 → A의 사진에만 낙서.\nDB는 아직 100."],
+        [100, 150, 130, "b", "B: 130으로 고침 → B의 사진에만 낙서."],
+        [150, null, 130, "db", "A: COMMIT → A의 낙서가 DB에 반영. A의 사진은 버림."],
+        [150, null, 130, "b", "B: SELECT → 여전히 130.\nB는 DB가 아니라 자기 사진을 보고 있어요."],
+        [150, null, null, "b", "B: COMMIT → \"내가 사진 찍은 뒤에 누가 같은 줄을 바꿨네?\"\n→ 거절! B의 사진(130)은 버려지고 DB는 150."],
+      ],
+      read: [
+        [150, null, null, "", "처음: 확정된 잔액은 150."],
+        [150, null, 150, "b", "B: BEGIN → 사진 찰칵 (150)"],
+        [200, null, 150, "db", "A: 200으로 고침 (BEGIN 없음 → 바로 COMMIT)"],
+        [200, null, 150, "b", "B: SELECT → 150!\n사진은 BEGIN 때 그대로예요."],
+        [200, null, null, "b", "B: COMMIT → 고친 게 없으니 충돌도 없음. 사진만 버림."],
+        [200, null, 200, "b", "B: 다시 SELECT → 이제 200."],
+      ],
+    };
+    let mode = "write", n = 0;
+    function box(id, who, v, sub, hit) {
+      const el = $(id); el.classList.toggle("new", hit);
+      el.replaceChildren(...[["who", who], ["val", v], ["sub", sub]].map(([c, t]) => { const d = document.createElement("div"); d.className = c; d.textContent = t; return d; }));
+    }
+    function draw() {
+      const [db, a, b, hit, say] = flows[mode][n];
+      root.querySelectorAll("[data-m]").forEach(x => x.setAttribute("aria-pressed", x.dataset.m === mode));
+      box("t-a", "A의 사진", a ?? "—", a === null ? "사진 없음" : "A만 보임", hit === "a");
+      box("t-db", "DB (확정본)", db, "모두의 것", hit === "db");
+      box("t-b", "B의 사진", b ?? "—", b === null ? "사진 없음" : "B만 보임", hit === "b");
+      $("t-say").textContent = say;
+      $("t-next").disabled = n === flows[mode].length - 1;
+    }
+    $("t-next").onclick = () => { n++; draw(); };
+    $("t-reset").onclick = () => { n = 0; draw(); };
+    root.querySelectorAll("[data-m]").forEach(x => x.onclick = () => { mode = x.dataset.m; n = 0; draw(); });
+    draw();
+  })();
+  </script>
+</section>
 </div>
 </body>
 </html>

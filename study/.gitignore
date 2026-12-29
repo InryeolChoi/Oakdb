@@ -7,3 +7,5 @@ oakdb.wal.cut
 .Rhistory
 labs/d1/*/*.sql
 labs/d2/page
+labs/d4/wal
+labs/d4/wal.log
