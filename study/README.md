@@ -16,6 +16,7 @@ OakDB v1을 교재로 데이터베이스와 CS를 배운다. 목표는 프로젝
 | [blog/04-wal-commit-recover.md](blog/04-wal-commit-recover.md) | 블로그 4편: WAL, commit과 recover 직접 만들기 |
 | [blog/05-transactions-isolation.md](blog/05-transactions-isolation.md) | 블로그 5편 초안: 스냅샷 격리, write skew, PostgreSQL 비교 |
 | [blog/06-group-commit.md](blog/06-group-commit.md) | 블로그 6편 초안: 그룹 커밋 |
+| [labs/d8/find.sh](labs/d8/find.sh) | `id`로 찾기와 `name`으로 찾기의 시간 비교 |
 | [images/](images/) | 블로그에 넣은 실험 화면 |
 | [labs/d2/page.cpp](labs/d2/page.cpp) | 직접 작성한 256바이트 slotted page (선언 `page.hpp`, 실행 `main.cpp`) |
 | [labs/d4/wal.cpp](labs/d4/wal.cpp) | 직접 작성한 `commit`·`recover` |
